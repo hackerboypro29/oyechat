@@ -424,6 +424,17 @@ alter table public.oye_messages      enable row level security;
 alter table public.oye_reactions     enable row level security;
 alter table public.oye_relations     enable row level security;
 
+-- Permisos de tabla para la API (sin esto: "permission denied").
+-- El RLS de abajo es el que decide qué filas ve cada quien.
+grant select, insert, update on public.oye_profiles to authenticated;
+grant select, update, delete on public.oye_conversations to authenticated;
+grant select on public.oye_members to authenticated;
+grant select, insert, update, delete on public.oye_messages to authenticated;
+grant select, insert, delete on public.oye_reactions to authenticated;
+grant select, insert, update, delete on public.oye_relations to authenticated;
+grant all on public.oye_profiles, public.oye_conversations, public.oye_members,
+  public.oye_messages, public.oye_reactions, public.oye_relations to service_role;
+
 -- Perfiles: los ve quien tiene sesión; cada quien crea/edita solo el suyo.
 drop policy if exists oye_profiles_select on public.oye_profiles;
 create policy oye_profiles_select on public.oye_profiles
