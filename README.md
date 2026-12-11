@@ -10,6 +10,7 @@ En español, modo oscuro por defecto (con modo claro), para PC y móvil.
 - Mensajes en tiempo real, "está escribiendo…", en línea / última vez, no leídos
 - Responder, editar y borrar tus mensajes, reacciones y emojis
 - Fotos, archivos y notas de voz (adjuntos privados, solo los ven los del chat)
+- Llamadas de audio y video 1 a 1 desde el chat directo (botones 📞 y 🎥 arriba), con silenciar, cámara on/off y colgar
 - Buscar chats, personas y texto dentro de mensajes
 - Fijar, silenciar y archivar chats · favoritos y bloqueos
 - Grupos: añadir/sacar miembros, editar nombre, salir (el dueño pasa al más antiguo)
@@ -18,7 +19,7 @@ En español, modo oscuro por defecto (con modo claro), para PC y móvil.
 
 ## Lo que NO tiene (a propósito, sin fakes)
 
-- Llamadas de voz/video
+- Llamadas en grupo, ni sonar con la página cerrada (ambas personas necesitan OyeChat abierto; sin servidor relay TURN, algunas redes móviles estrictas pueden bloquear la llamada)
 - Notificaciones push con la página cerrada
 - Historias/stories ni cifrado de extremo a extremo
 - Carga los últimos 300 mensajes de cada chat y hasta 500 perfiles en el directorio
