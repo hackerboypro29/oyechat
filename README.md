@@ -13,7 +13,8 @@ En español, modo oscuro por defecto (con modo claro), para PC y móvil.
 - Llamadas de audio y video 1 a 1 desde el chat directo (botones 📞 y 🎥 arriba), con silenciar, cámara on/off y colgar
 - Buscar chats, personas y texto dentro de mensajes
 - Fijar, silenciar y archivar chats · favoritos y bloqueos
-- Grupos: añadir/sacar miembros, editar nombre, salir (el dueño pasa al más antiguo)
+- Grupos **privados** (solo invitación) o **públicos** (cualquiera los encuentra y se une), con invitar, sacar, banear, silenciar, admins del grupo, bloquear el chat (solo admins escriben) y borrar el grupo
+- 👑 **Sistema admin completo**: super admin en rojo con corona dorada, admins en violeta, permisos por persona (sacar, banear, silenciar, borrar mensajes, manejar grupos/usuarios, dar admin), panel admin, baneo y silencio global — todo cumplido en la base de datos, no solo en la pantalla
 - Notificaciones del navegador mientras la página está abierta
 - Seguridad en la base de datos (RLS): nadie puede leer chats donde no está
 
@@ -105,9 +106,20 @@ El `.env` está en `.gitignore`, así que no se sube a GitHub.
 ## Estructura
 
 ```
-src/App.jsx            toda la app (auth, chats, grupos, ajustes)
+src/App.jsx            la app (auth, chats, grupos, ajustes)
+src/AdminTools.jsx     panel admin, permisos y coronas 👑
+src/CallManager.jsx    llamadas de audio/video 1 a 1
 src/supabaseClient.js  conexión a Supabase desde variables de entorno
 src/styles.css         diseño original, oscuro/claro
 supabase.sql           tablas oye_*, RLS, funciones, storage y realtime
 .github/workflows/     publicación automática en GitHub Pages
 ```
+
+## Open source · Código abierto
+
+**OyeChat es open source.** Cualquiera puede usarlo en su propio código: copiarlo,
+cambiarlo, publicarlo y hacer su propia versión, gratis.
+
+*OyeChat is open source — anyone can use it in their own code.*
+
+Está bajo la licencia [MIT](./LICENSE). Solo deja el aviso de copyright y la licencia.
