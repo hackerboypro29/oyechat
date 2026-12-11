@@ -1,0 +1,907 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { supabase, isConfigured } from './supabaseClient'
+
+const EMOJIS = ['😀','😂','😍','🥰','😎','🤔','😴','🙌','👍','👏','🔥','❤️','💯','🎉','😢','😡','🙏','👀','💪','🌙','☀️','🍕','⚽','🎵']
+const REACTIONS = ['❤️','😂','😮','😢','👍','🔥']
+
+function initials(name = '?') {
+  return name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase()).join('') || '?'
+}
+function fmtTime(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  const today = new Date()
+  const sameDay = d.toDateString() === today.toDateString()
+  return sameDay
+    ? d.toLocaleTimeString('es', { hour: 'numeric', minute: '2-digit' })
+    : d.toLocaleDateString('es', { day: 'numeric', month: 'short' })
+}
+function isOnline(profile) {
+  return profile?.last_seen && Date.now() - new Date(profile.last_seen).getTime() < 150000
+}
+function Avatar({ profile, title, size = 44 }) {
+  const name = profile?.display_name || title || '?'
+  return (
+    <span className="avatar" style={{ width: size, height: size, fontSize: size * 0.36 }}>
+      {profile?.avatar_url ? <img src={profile.avatar_url} alt="" /> : initials(name)}
+      {profile && isOnline(profile) && <i className="dot" />}
+    </span>
+  )
+}
+
+function Attachment({ message }) {
+  const [url, setUrl] = useState('')
+  useEffect(() => {
+    let alive = true
+    if (!message.attachment_path) return
+    supabase.storage.from('oye-attachments')
+      .createSignedUrl(message.attachment_path, 3600)
+      .then(({ data }) => { if (alive) setUrl(data?.signedUrl || '') })
+    return () => { alive = false }
+  }, [message.attachment_path])
+  if (!message.attachment_path) return null
+  if (!url) return <div className="attach-loading">Cargando adjunto…</div>
+  if (message.kind === 'image') return <a href={url} target="_blank" rel="noreferrer"><img className="attach-img" src={url} alt={message.attachment_name || 'Foto'} /></a>
+  if (message.kind === 'audio') return <audio className="attach-audio" controls src={url} />
+  return <a className="attach-file" href={url} target="_blank" rel="noreferrer">📎 {message.attachment_name || 'Archivo'}</a>
+}
+
+export default function App() {
+  const [theme, setTheme] = useState(() => localStorage.getItem('oye-theme') || 'dark')
+  const [user, setUser] = useState(null)
+  const [profile, setProfile] = useState(null)
+  const [authReady, setAuthReady] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [profiles, setProfiles] = useState([])
+  const [conversations, setConversations] = useState([])
+  const [members, setMembers] = useState([])
+  const [relations, setRelations] = useState([])
+  const [recent, setRecent] = useState([])
+  const [selectedId, setSelectedId] = useState(null)
+  const [messages, setMessages] = useState([])
+  const [reactions, setReactions] = useState([])
+  const [view, setView] = useState('chats') // chats | people | archived | settings
+  const [search, setSearch] = useState('')
+  const [msgResults, setMsgResults] = useState([])
+  const [draft, setDraft] = useState('')
+  const [replyTo, setReplyTo] = useState(null)
+  const [editing, setEditing] = useState(null)
+  const [showEmoji, setShowEmoji] = useState(false)
+  const [reactFor, setReactFor] = useState(null)
+  const [showDetails, setShowDetails] = useState(false)
+  const [showGroup, setShowGroup] = useState(false)
+  const [groupTitle, setGroupTitle] = useState('')
+  const [groupSel, setGroupSel] = useState([])
+  const [typing, setTyping] = useState({})
+  const [recording, setRecording] = useState(false)
+  const [mobileChat, setMobileChat] = useState(false)
+  const [notificationsOn, setNotificationsOn] = useState(() => localStorage.getItem('oye-notif') === '1')
+  const [editName, setEditName] = useState('')
+  const [editBio, setEditBio] = useState('')
+  const [addMemberId, setAddMemberId] = useState('')
+
+  const bottomRef = useRef(null)
+  const fileRef = useRef(null)
+  const recorderRef = useRef(null)
+  const typingChannelRef = useRef(null)
+  const lastTypingRef = useRef(0)
+  const selectedRef = useRef(null)
+  const membersRef = useRef([])
+  const notifyRef = useRef(false)
+  selectedRef.current = selectedId
+  membersRef.current = members
+  notifyRef.current = notificationsOn
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    localStorage.setItem('oye-theme', theme)
+  }, [theme])
+
+  const profileById = useMemo(() => Object.fromEntries(profiles.map((p) => [p.id, p])), [profiles])
+  const myMember = (convId) => members.find((m) => m.conversation_id === convId && m.user_id === user?.id)
+  const convMembers = (convId) => members.filter((m) => m.conversation_id === convId)
+  const otherProfile = (conv) => {
+    if (!conv || conv.type !== 'direct') return null
+    const other = convMembers(conv.id).find((m) => m.user_id !== user?.id)
+    return other ? profileById[other.user_id] : null
+  }
+  const convTitle = (conv) =>
+    conv.type === 'group' ? (conv.title || 'Grupo') : (otherProfile(conv)?.display_name || 'Chat')
+  const selected = conversations.find((c) => c.id === selectedId) || null
+  const relationFor = (id) => relations.find((r) => r.other_id === id)
+
+  function fail(e) {
+    setError(e?.message || String(e))
+    setTimeout(() => setError(''), 5000)
+  }
+
+  async function loadMessages(convId) {
+    if (!convId) { setMessages([]); setReactions([]); return }
+    const { data, error: e } = await supabase.from('oye_messages')
+      .select('*').eq('conversation_id', convId)
+      .order('created_at', { ascending: false }).limit(300)
+    if (e) return fail(e)
+    const rows = [...(data || [])].reverse()
+    setMessages(rows)
+    if (rows.length) {
+      const { data: rx } = await supabase.from('oye_reactions')
+        .select('*').in('message_id', rows.map((m) => m.id))
+      setReactions(rx || [])
+    } else setReactions([])
+  }
+
+  async function loadAll(meId = user?.id) {
+    if (!meId) return
+    const [p, mine, rel] = await Promise.all([
+      supabase.from('oye_profiles').select('*').order('display_name').limit(500),
+      supabase.from('oye_members').select('*').eq('user_id', meId),
+      supabase.from('oye_relations').select('*').eq('user_id', meId),
+    ])
+    if (p.error) return fail(p.error)
+    setProfiles(p.data || [])
+    setRelations(rel.data || [])
+    const ids = (mine.data || []).map((m) => m.conversation_id)
+    if (!ids.length) { setConversations([]); setMembers([]); setRecent([]); return }
+    const [c, mb, msg] = await Promise.all([
+      supabase.from('oye_conversations').select('*').in('id', ids),
+      supabase.from('oye_members').select('*').in('conversation_id', ids),
+      supabase.from('oye_messages').select('*').in('conversation_id', ids)
+        .order('created_at', { ascending: false }).limit(1000),
+    ])
+    if (c.error) return fail(c.error)
+    setConversations(c.data || [])
+    setMembers(mb.data || [])
+    setRecent(msg.data || [])
+    if (selectedRef.current && !(c.data || []).some((x) => x.id === selectedRef.current)) {
+      setSelectedId(null); setMessages([])
+    }
+  }
+
+  // Sesión
+  useEffect(() => {
+    if (!isConfigured) { setAuthReady(true); return }
+    supabase.auth.getSession().then(({ data }) => {
+      setUser(data.session?.user || null); setAuthReady(true)
+    })
+    const { data: sub } = supabase.auth.onAuthStateChange((_e, session) => {
+      setUser(session?.user || null)
+      if (!session) { setProfile(null); setSelectedId(null); setConversations([]); setMessages([]) }
+    })
+    return () => sub.subscription.unsubscribe()
+  }, [])
+
+  // Perfil propio
+  useEffect(() => {
+    if (!user) return
+    supabase.from('oye_profiles').select('*').eq('id', user.id).maybeSingle()
+      .then(({ data, error: e }) => {
+        if (e) fail(e)
+        setProfile(data || null)
+        if (data) { setEditName(data.display_name); setEditBio(data.bio || '') }
+      })
+  }, [user?.id])
+
+  // Datos + realtime + presencia
+  useEffect(() => {
+    if (!user || !profile) return
+    setLoading(true)
+    loadAll(user.id).finally(() => setLoading(false))
+    const ping = () => supabase.from('oye_profiles')
+      .update({ last_seen: new Date().toISOString() }).eq('id', user.id).then(() => {})
+    ping()
+    const timer = setInterval(() => { ping(); loadAll(user.id) }, 60000)
+
+    let debounce
+    const refresh = () => {
+      clearTimeout(debounce)
+      debounce = setTimeout(() => {
+        loadAll(user.id)
+        if (selectedRef.current) loadMessages(selectedRef.current)
+      }, 250)
+    }
+    const channel = supabase.channel(`oye-db-${user.id}`)
+    for (const table of ['oye_messages', 'oye_conversations', 'oye_members', 'oye_reactions', 'oye_profiles']) {
+      channel.on('postgres_changes', { event: '*', schema: 'public', table }, (payload) => {
+        // Evita un bucle con nuestro propio "leído"
+        if (table === 'oye_members' && payload.eventType === 'UPDATE' && payload.new?.user_id === user.id) return
+        if (table === 'oye_messages' && payload.eventType === 'INSERT' && payload.new?.sender_id !== user.id) {
+          const mine = membersRef.current.find((m) => m.conversation_id === payload.new.conversation_id && m.user_id === user.id)
+          if (selectedRef.current === payload.new.conversation_id) {
+            supabase.rpc('oye_mark_read', { p_conversation: payload.new.conversation_id }).then(() => {})
+          } else if (notifyRef.current && !mine?.muted && 'Notification' in window && Notification.permission === 'granted') {
+            new Notification('OyeChat · mensaje nuevo', { body: payload.new.body || 'Te enviaron un adjunto' })
+          }
+        }
+        refresh()
+      })
+    }
+    channel.subscribe()
+    return () => { clearInterval(timer); clearTimeout(debounce); supabase.removeChannel(channel) }
+  }, [user?.id, profile?.id])
+
+  // "Está escribiendo…" por canal del chat abierto
+  useEffect(() => {
+    setTyping({})
+    if (!selectedId || !user) return
+    const ch = supabase.channel(`oye-typing-${selectedId}`)
+    ch.on('broadcast', { event: 'typing' }, ({ payload }) => {
+      if (payload.user_id === user.id) return
+      setTyping((t) => ({ ...t, [payload.user_id]: Date.now() }))
+    }).subscribe()
+    typingChannelRef.current = ch
+    const timer = setInterval(() => setTyping((t) =>
+      Object.fromEntries(Object.entries(t).filter(([, ts]) => Date.now() - ts < 3000))), 1000)
+    return () => { clearInterval(timer); supabase.removeChannel(ch); typingChannelRef.current = null }
+  }, [selectedId, user?.id])
+
+  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [messages.length, selectedId])
+
+  // Buscar texto dentro de los mensajes
+  useEffect(() => {
+    const q = search.trim()
+    if (q.length < 2 || view === 'people' || view === 'settings') { setMsgResults([]); return }
+    const timer = setTimeout(async () => {
+      const safe = q.replace(/[%_\\]/g, ' ')
+      const { data } = await supabase.from('oye_messages').select('*')
+        .ilike('body', `%${safe}%`).is('deleted_at', null)
+        .order('created_at', { ascending: false }).limit(30)
+      setMsgResults(data || [])
+    }, 350)
+    return () => clearTimeout(timer)
+  }, [search, view])
+
+  async function openConversation(id) {
+    setSelectedId(id); setMobileChat(true); setReplyTo(null); setEditing(null)
+    await loadMessages(id)
+    await supabase.rpc('oye_mark_read', { p_conversation: id })
+    setMembers((ms) => ms.map((m) =>
+      m.conversation_id === id && m.user_id === user.id ? { ...m, last_read_at: new Date().toISOString() } : m))
+  }
+
+  async function startDirect(otherId) {
+    const { data, error: e } = await supabase.rpc('oye_create_direct_chat', { p_other: otherId })
+    if (e) return fail(e)
+    await loadAll()
+    setView('chats')
+    openConversation(data)
+  }
+
+  async function createGroup() {
+    if (!groupTitle.trim()) return fail(new Error('Ponle un nombre al grupo'))
+    const { data, error: e } = await supabase.rpc('oye_create_group',
+      { p_title: groupTitle.trim(), p_member_ids: groupSel })
+    if (e) return fail(e)
+    setShowGroup(false); setGroupTitle(''); setGroupSel([])
+    await loadAll(); setView('chats'); openConversation(data)
+  }
+
+  async function sendText(ev) {
+    ev?.preventDefault()
+    const body = draft.trim()
+    if (!body || !selectedId) return
+    setDraft(''); setShowEmoji(false)
+    if (editing) {
+      const { error: e } = await supabase.from('oye_messages')
+        .update({ body }).eq('id', editing.id)
+      setEditing(null)
+      if (e) return fail(e)
+    } else {
+      const { error: e } = await supabase.from('oye_messages').insert({
+        conversation_id: selectedId, sender_id: user.id, kind: 'text',
+        body, reply_to: replyTo?.id || null,
+      })
+      setReplyTo(null)
+      if (e) return fail(e)
+    }
+    loadMessages(selectedId); loadAll()
+  }
+
+  async function uploadAndSend(file, kind) {
+    if (!file || !selectedId) return
+    const safe = (file.name || 'adjunto').replace(/[^\w.\-]+/g, '_')
+    const path = `${selectedId}/${user.id}/${Date.now()}-${safe}`
+    const { error: upErr } = await supabase.storage.from('oye-attachments')
+      .upload(path, file, { contentType: file.type || 'application/octet-stream' })
+    if (upErr) return fail(upErr)
+    const { error: e } = await supabase.from('oye_messages').insert({
+      conversation_id: selectedId, sender_id: user.id,
+      kind: kind || (file.type?.startsWith('image/') ? 'image' : file.type?.startsWith('audio/') ? 'audio' : 'file'),
+      body: '', reply_to: replyTo?.id || null,
+      attachment_path: path, attachment_name: file.name || safe,
+      attachment_type: file.type || '', attachment_size: file.size || null,
+    })
+    setReplyTo(null)
+    if (e) return fail(e)
+    loadMessages(selectedId); loadAll()
+  }
+
+  async function toggleRecording() {
+    if (recording) { recorderRef.current?.stop(); return }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const rec = new MediaRecorder(stream)
+      const chunks = []
+      rec.ondataavailable = (e) => chunks.push(e.data)
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop())
+        setRecording(false)
+        const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' })
+        const ext = (rec.mimeType || '').includes('mp4') ? 'm4a' : 'webm'
+        uploadAndSend(new File([blob], `nota-de-voz.${ext}`, { type: blob.type }), 'audio')
+      }
+      recorderRef.current = rec
+      rec.start(); setRecording(true)
+    } catch {
+      fail(new Error('No pude usar el micrófono. Revisa el permiso del navegador.'))
+    }
+  }
+
+  async function toggleReaction(message, emoji) {
+    setReactFor(null)
+    const mine = reactions.some((r) => r.message_id === message.id && r.user_id === user.id && r.emoji === emoji)
+    const q = mine
+      ? supabase.from('oye_reactions').delete()
+          .eq('message_id', message.id).eq('user_id', user.id).eq('emoji', emoji)
+      : supabase.from('oye_reactions').insert({ message_id: message.id, user_id: user.id, emoji })
+    const { error: e } = await q
+    if (e) return fail(e)
+    loadMessages(selectedId)
+  }
+
+  async function deleteMessage(message) {
+    if (!confirm('¿Borrar este mensaje para todos?')) return
+    const { error: e } = await supabase.from('oye_messages')
+      .update({ body: '', deleted_at: new Date().toISOString() }).eq('id', message.id)
+    if (e) return fail(e)
+    if (message.attachment_path) {
+      await supabase.storage.from('oye-attachments').remove([message.attachment_path])
+    }
+    loadMessages(selectedId); loadAll()
+  }
+
+  async function setPrefs(convId, prefs) {
+    const { error: e } = await supabase.rpc('oye_set_conversation_prefs', {
+      p_conversation: convId,
+      p_pinned: prefs.pinned ?? null,
+      p_archived: prefs.archived ?? null,
+      p_muted: prefs.muted ?? null,
+    })
+    if (e) return fail(e)
+    loadAll()
+  }
+
+  async function setRelation(otherId, patch) {
+    const cur = relationFor(otherId) || { favorite: false, blocked: false }
+    const { error: e } = await supabase.from('oye_relations').upsert({
+      user_id: user.id, other_id: otherId,
+      favorite: patch.favorite ?? cur.favorite,
+      blocked: patch.blocked ?? cur.blocked,
+    })
+    if (e) return fail(e)
+    loadAll()
+  }
+
+  function onDraftChange(value) {
+    setDraft(value)
+    const now = Date.now()
+    if (typingChannelRef.current && now - lastTypingRef.current > 1500) {
+      lastTypingRef.current = now
+      typingChannelRef.current.send({ type: 'broadcast', event: 'typing', payload: { user_id: user.id } })
+    }
+  }
+
+  const unread = (conv) => {
+    const mine = myMember(conv.id)
+    if (!mine) return 0
+    return recent.filter((m) => m.conversation_id === conv.id && m.sender_id !== user?.id
+      && new Date(m.created_at) > new Date(mine.last_read_at)).length
+  }
+  const preview = (conv) => {
+    const m = recent.find((x) => x.conversation_id === conv.id)
+    if (!m) return conv.type === 'group' ? 'Grupo nuevo' : 'Di hola 👋'
+    if (m.deleted_at) return 'Mensaje borrado'
+    const who = m.sender_id === user?.id ? 'Tú: ' : conv.type === 'group' ? `${profileById[m.sender_id]?.display_name || ''}: ` : ''
+    return who + (m.body || (m.kind === 'image' ? '📷 Foto' : m.kind === 'audio' ? '🎙️ Nota de voz' : '📎 Archivo'))
+  }
+  const q = search.trim().toLowerCase()
+  const visibleConvs = conversations
+    .filter((c) => Boolean(myMember(c.id)?.archived) === (view === 'archived'))
+    .filter((c) => !q || convTitle(c).toLowerCase().includes(q))
+    .sort((a, b) => (myMember(b.id)?.pinned - myMember(a.id)?.pinned)
+      || new Date(b.last_message_at) - new Date(a.last_message_at))
+  const people = profiles
+    .filter((p) => p.id !== user?.id)
+    .filter((p) => !q || p.display_name.toLowerCase().includes(q) || p.username.toLowerCase().includes(q))
+    .sort((a, b) => Boolean(relationFor(b.id)?.favorite) - Boolean(relationFor(a.id)?.favorite)
+      || a.display_name.localeCompare(b.display_name))
+  const recentPeople = [...new Map(conversations
+    .filter((c) => c.type === 'direct')
+    .map((c) => [otherProfile(c)?.id, { conv: c, person: otherProfile(c) }])
+    .filter(([id]) => id)).values()]
+    .sort((a, b) => isOnline(b.person) - isOnline(a.person)).slice(0, 10)
+
+  if (!isConfigured) return (
+    <div className="center-screen">
+      <div className="card">
+        <div className="logo">O</div><h1>OyeChat</h1>
+        <p>Falta conectar Supabase. Pon <code>VITE_SUPABASE_URL</code> y{' '}
+        <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> en los <b>Actions secrets</b> de
+        GitHub (o en tu archivo <code>.env</code> si lo corres en tu PC) y vuelve a publicar.</p>
+        <p className="muted">Los pasos exactos están en el README del proyecto.</p>
+      </div>
+    </div>
+  )
+  if (!authReady) return <div className="center-screen"><div className="logo pulse">O</div></div>
+  if (!user) return <AuthScreen theme={theme} setTheme={setTheme} />
+  if (!profile) return (
+    <ProfileSetup user={user} onDone={(p) => { setProfile(p); setEditName(p.display_name); setEditBio(p.bio || '') }} />
+  )
+
+  const selectedOther = selected ? otherProfile(selected) : null
+  const selectedMine = selected ? myMember(selected.id) : null
+  const iBlocked = selectedOther ? relationFor(selectedOther.id)?.blocked : false
+  const typingNames = Object.keys(typing).map((id) => profileById[id]?.display_name).filter(Boolean)
+
+  return (
+    <div className={`shell ${mobileChat ? 'mobile-chat' : ''} ${showDetails ? 'with-details' : ''}`}>
+      {error && <div className="toast">{error}</div>}
+
+      <nav className="rail">
+        <div className="logo">O</div>
+        <button className={view === 'chats' ? 'on' : ''} title="Chats" onClick={() => { setView('chats'); setMobileChat(false) }}>💬</button>
+        <button className={view === 'people' ? 'on' : ''} title="Personas" onClick={() => { setView('people'); setMobileChat(false) }}>👥</button>
+        <button className={view === 'archived' ? 'on' : ''} title="Archivados" onClick={() => { setView('archived'); setMobileChat(false) }}>🗄️</button>
+        <button className={view === 'settings' ? 'on' : ''} title="Ajustes" onClick={() => { setView('settings'); setMobileChat(false) }}>⚙️</button>
+        <span className="rail-spacer" />
+        <button title={theme === 'dark' ? 'Modo claro' : 'Modo oscuro'}
+          onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? '☀️' : '🌙'}</button>
+        <button className="rail-me" title={profile.display_name} onClick={() => setView('settings')}>
+          <Avatar profile={profile} size={38} />
+        </button>
+      </nav>
+
+      <aside className="pane-list">
+        <header className="list-head">
+          <h1>{view === 'people' ? 'Personas' : view === 'archived' ? 'Archivados' : view === 'settings' ? 'Ajustes' : 'OyeChat'}</h1>
+          {view !== 'settings' && <button className="primary small" onClick={() => setShowGroup(true)}>+ Grupo</button>}
+        </header>
+
+        {view !== 'settings' && (
+          <input className="search" placeholder="Buscar chats, personas o mensajes…"
+            value={search} onChange={(e) => setSearch(e.target.value)} />
+        )}
+
+        {view === 'chats' && recentPeople.length > 0 && !q && (
+          <div className="recent-row">
+            {recentPeople.map(({ conv, person }) => (
+              <button key={person.id} onClick={() => openConversation(conv.id)}>
+                <Avatar profile={person} size={52} />
+                <span>{person.display_name.split(' ')[0]}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="list-scroll">
+          {loading && <p className="muted pad">Cargando…</p>}
+
+          {(view === 'chats' || view === 'archived') && (
+            <>
+              {!loading && !visibleConvs.length && (
+                <div className="empty">
+                  <p>{view === 'archived' ? 'No tienes chats archivados.' : 'Todavía no tienes chats.'}</p>
+                  {view === 'chats' && <button className="primary" onClick={() => setView('people')}>Buscar personas</button>}
+                </div>
+              )}
+              {visibleConvs.map((conv) => {
+                const mine = myMember(conv.id)
+                const n = unread(conv)
+                return (
+                  <button key={conv.id} className={`conv ${conv.id === selectedId ? 'on' : ''}`}
+                    onClick={() => openConversation(conv.id)}>
+                    <Avatar profile={otherProfile(conv)} title={convTitle(conv)} size={48} />
+                    <span className="conv-main">
+                      <span className="conv-top">
+                        <b>{mine?.pinned ? '📌 ' : ''}{convTitle(conv)}</b>
+                        <small>{fmtTime(conv.last_message_at)}</small>
+                      </span>
+                      <span className="conv-bottom">
+                        <small className={n ? 'strong' : ''}>{preview(conv)}</small>
+                        {mine?.muted && <small>🔕</small>}
+                        {n > 0 && <i className="badge">{n > 99 ? '99+' : n}</i>}
+                      </span>
+                    </span>
+                  </button>
+                )
+              })}
+              {msgResults.length > 0 && (
+                <>
+                  <h3 className="section">Mensajes encontrados</h3>
+                  {msgResults.map((m) => {
+                    const conv = conversations.find((c) => c.id === m.conversation_id)
+                    if (!conv) return null
+                    return (
+                      <button key={m.id} className="conv" onClick={() => { setView('chats'); openConversation(conv.id) }}>
+                        <Avatar profile={profileById[m.sender_id]} size={40} />
+                        <span className="conv-main">
+                          <b>{convTitle(conv)}</b>
+                          <small>{profileById[m.sender_id]?.display_name}: {m.body}</small>
+                        </span>
+                      </button>
+                    )
+                  })}
+                </>
+              )}
+            </>
+          )}
+
+          {view === 'people' && (
+            <>
+              {!people.length && <div className="empty"><p>No hay más personas todavía. Invita a alguien a crear su cuenta y aparecerá aquí.</p></div>}
+              {people.map((p) => {
+                const rel = relationFor(p.id)
+                return (
+                  <div key={p.id} className="person">
+                    <Avatar profile={p} size={48} />
+                    <span className="conv-main">
+                      <b>{rel?.favorite ? '⭐ ' : ''}{p.display_name}</b>
+                      <small>@{p.username}{isOnline(p) ? ' · en línea' : ''}{p.bio ? ` · ${p.bio}` : ''}</small>
+                    </span>
+                    <button title="Favorito" onClick={() => setRelation(p.id, { favorite: !rel?.favorite })}>⭐</button>
+                    {rel?.blocked
+                      ? <button className="ghost small" onClick={() => setRelation(p.id, { blocked: false })}>Desbloquear</button>
+                      : <button className="primary small" onClick={() => startDirect(p.id)}>Chatear</button>}
+                  </div>
+                )
+              })}
+            </>
+          )}
+
+          {view === 'settings' && (
+            <div className="settings">
+              <div className="settings-me">
+                <Avatar profile={profile} size={72} />
+                <b>{profile.display_name}</b><small>@{profile.username}</small>
+                <label className="ghost small file-label">
+                  Cambiar foto
+                  <input type="file" accept="image/*" hidden onChange={async (e) => {
+                    const file = e.target.files?.[0]; if (!file) return
+                    const ext = (file.name.split('.').pop() || 'jpg').toLowerCase()
+                    const path = `${user.id}/avatar-${Date.now()}.${ext}`
+                    const { error: e1 } = await supabase.storage.from('oye-avatars').upload(path, file)
+                    if (e1) return fail(e1)
+                    const { data } = supabase.storage.from('oye-avatars').getPublicUrl(path)
+                    const { data: updated, error: e2 } = await supabase.from('oye_profiles')
+                      .update({ avatar_url: data.publicUrl }).eq('id', user.id).select().single()
+                    if (e2) return fail(e2)
+                    setProfile(updated); loadAll()
+                  }} />
+                </label>
+              </div>
+              <label>Nombre<input value={editName} onChange={(e) => setEditName(e.target.value)} maxLength={60} /></label>
+              <label>Bio<textarea value={editBio} onChange={(e) => setEditBio(e.target.value)} maxLength={240} rows={3} /></label>
+              <button className="primary" onClick={async () => {
+                const { data, error: e } = await supabase.from('oye_profiles')
+                  .update({ display_name: editName.trim() || profile.display_name, bio: editBio })
+                  .eq('id', user.id).select().single()
+                if (e) return fail(e)
+                setProfile(data); loadAll()
+              }}>Guardar perfil</button>
+
+              <h3 className="section">Apariencia y avisos</h3>
+              <button className="ghost" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
+                {theme === 'dark' ? '☀️ Cambiar a modo claro' : '🌙 Cambiar a modo oscuro'}
+              </button>
+              <button className="ghost" onClick={async () => {
+                if (!notificationsOn && 'Notification' in window) await Notification.requestPermission()
+                const next = !notificationsOn
+                setNotificationsOn(next); localStorage.setItem('oye-notif', next ? '1' : '0')
+              }}>{notificationsOn ? '🔔 Notificaciones del navegador: sí' : '🔕 Notificaciones del navegador: no'}</button>
+              <p className="muted small-text">Los avisos llegan mientras la página está abierta en una pestaña. No hay llamadas ni notificaciones push con la página cerrada.</p>
+
+              <h3 className="section">Bloqueados</h3>
+              {relations.filter((r) => r.blocked).length === 0 && <p className="muted">Nadie bloqueado.</p>}
+              {relations.filter((r) => r.blocked).map((r) => (
+                <div key={r.other_id} className="person">
+                  <Avatar profile={profileById[r.other_id]} size={36} />
+                  <span className="conv-main"><b>{profileById[r.other_id]?.display_name || 'Usuario'}</b></span>
+                  <button className="ghost small" onClick={() => setRelation(r.other_id, { blocked: false })}>Desbloquear</button>
+                </div>
+              ))}
+              <button className="danger" onClick={() => supabase.auth.signOut()}>Cerrar sesión</button>
+            </div>
+          )}
+        </div>
+      </aside>
+
+      <main className="pane-chat">
+        {!selected ? (
+          <div className="empty big">
+            <div className="logo big-logo">O</div>
+            <h2>Oye, {profile.display_name.split(' ')[0]} 👋</h2>
+            <p>Elige un chat o busca a alguien en Personas para empezar.</p>
+          </div>
+        ) : (
+          <>
+            <header className="chat-head">
+              <button className="back" onClick={() => setMobileChat(false)}>‹</button>
+              <Avatar profile={selectedOther} title={convTitle(selected)} size={44} />
+              <span className="conv-main">
+                <b>{convTitle(selected)}</b>
+                <small>
+                  {typingNames.length
+                    ? `${typingNames.join(', ')} está escribiendo…`
+                    : selected.type === 'group'
+                      ? `${convMembers(selected.id).length} miembros`
+                      : isOnline(selectedOther) ? 'en línea' : selectedOther ? `última vez ${fmtTime(selectedOther.last_seen)}` : ''}
+                </small>
+              </span>
+              <button title="Detalles" onClick={() => setShowDetails(!showDetails)}>ⓘ</button>
+            </header>
+
+            <div className="messages">
+              {!messages.length && <div className="empty"><p>Sin mensajes todavía. Rompe el hielo 👋</p></div>}
+              {messages.map((m) => {
+                const mine = m.sender_id === user.id
+                const sender = profileById[m.sender_id]
+                const replied = m.reply_to ? messages.find((x) => x.id === m.reply_to) : null
+                const rx = reactions.filter((r) => r.message_id === m.id)
+                const grouped = Object.entries(rx.reduce((acc, r) => ((acc[r.emoji] = (acc[r.emoji] || 0) + 1), acc), {}))
+                return (
+                  <div key={m.id} className={`msg-row ${mine ? 'mine' : ''}`}>
+                    {!mine && <Avatar profile={sender} size={30} />}
+                    <div className="bubble-wrap">
+                      {!mine && selected.type === 'group' && <small className="sender-name">{sender?.display_name}</small>}
+                      <div className={`bubble ${m.deleted_at ? 'deleted' : ''}`}>
+                        {replied && (
+                          <div className="quote">
+                            <b>{profileById[replied.sender_id]?.display_name}</b>
+                            <span>{replied.deleted_at ? 'Mensaje borrado' : replied.body || 'Adjunto'}</span>
+                          </div>
+                        )}
+                        {m.deleted_at ? <em>Mensaje borrado</em> : (<>
+                          <Attachment message={m} />
+                          {m.body && <p>{m.body}</p>}
+                        </>)}
+                        <small className="msg-time">{fmtTime(m.created_at)}{m.edited_at && !m.deleted_at ? ' · editado' : ''}</small>
+                      </div>
+                      {grouped.length > 0 && (
+                        <div className="rx-row">
+                          {grouped.map(([emoji, n]) => (
+                            <button key={emoji} onClick={() => toggleReaction(m, emoji)}>{emoji} {n}</button>
+                          ))}
+                        </div>
+                      )}
+                      {!m.deleted_at && (
+                        <div className="msg-actions">
+                          <button title="Reaccionar" onClick={() => setReactFor(reactFor === m.id ? null : m.id)}>😀</button>
+                          <button title="Responder" onClick={() => { setReplyTo(m); setEditing(null) }}>↩️</button>
+                          {mine && m.body && <button title="Editar" onClick={() => { setEditing(m); setDraft(m.body); setReplyTo(null) }}>✏️</button>}
+                          {mine && <button title="Borrar" onClick={() => deleteMessage(m)}>🗑️</button>}
+                        </div>
+                      )}
+                      {reactFor === m.id && (
+                        <div className="react-picker">
+                          {REACTIONS.map((e) => <button key={e} onClick={() => toggleReaction(m, e)}>{e}</button>)}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+              <div ref={bottomRef} />
+            </div>
+
+            {(replyTo || editing) && (
+              <div className="composer-note">
+                <span>{editing ? 'Editando mensaje' : `Respondiendo a ${profileById[replyTo.sender_id]?.display_name}: ${replyTo.body || 'adjunto'}`}</span>
+                <button onClick={() => { setReplyTo(null); setEditing(null); setDraft('') }}>✕</button>
+              </div>
+            )}
+            {showEmoji && (
+              <div className="emoji-picker">
+                {EMOJIS.map((e) => <button key={e} type="button" onClick={() => setDraft(draft + e)}>{e}</button>)}
+              </div>
+            )}
+            {iBlocked ? (
+              <div className="composer-note blocked">
+                <span>Bloqueaste a esta persona.</span>
+                <button className="ghost small" onClick={() => setRelation(selectedOther.id, { blocked: false })}>Desbloquear</button>
+              </div>
+            ) : (
+              <form className="composer" onSubmit={sendText}>
+                <button type="button" title="Emojis" onClick={() => setShowEmoji(!showEmoji)}>😀</button>
+                <button type="button" title="Foto o archivo" onClick={() => fileRef.current?.click()}>📎</button>
+                <input ref={fileRef} type="file" hidden onChange={(e) => { uploadAndSend(e.target.files?.[0]); e.target.value = '' }} />
+                <textarea rows={1} placeholder={recording ? 'Grabando… pulsa ⏹ para enviar' : 'Escribe un mensaje…'}
+                  value={draft} onChange={(e) => onDraftChange(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) sendText(e) }} />
+                {draft.trim()
+                  ? <button className="send" title="Enviar">➤</button>
+                  : <button type="button" className={recording ? 'send rec' : 'send'} title="Nota de voz" onClick={toggleRecording}>{recording ? '⏹' : '🎙️'}</button>}
+              </form>
+            )}
+          </>
+        )}
+      </main>
+
+      {selected && showDetails && (
+        <aside className="pane-details">
+          <button className="close-x" onClick={() => setShowDetails(false)}>✕</button>
+          <div className="settings-me">
+            <Avatar profile={selectedOther} title={convTitle(selected)} size={76} />
+            <b>{convTitle(selected)}</b>
+            <small>{selected.type === 'group' ? selected.description || 'Grupo' : `@${selectedOther?.username || ''}`}</small>
+            {selectedOther?.bio && <p className="muted">{selectedOther.bio}</p>}
+          </div>
+
+          <div className="detail-actions">
+            <button className="ghost" onClick={() => setPrefs(selected.id, { pinned: !selectedMine?.pinned })}>
+              {selectedMine?.pinned ? '📌 Quitar de arriba' : '📌 Fijar arriba'}</button>
+            <button className="ghost" onClick={() => setPrefs(selected.id, { muted: !selectedMine?.muted })}>
+              {selectedMine?.muted ? '🔔 Activar avisos' : '🔕 Silenciar'}</button>
+            <button className="ghost" onClick={() => setPrefs(selected.id, { archived: !selectedMine?.archived })}>
+              {selectedMine?.archived ? '🗄️ Desarchivar' : '🗄️ Archivar'}</button>
+            {selectedOther && (
+              <>
+                <button className="ghost" onClick={() => setRelation(selectedOther.id, { favorite: !relationFor(selectedOther.id)?.favorite })}>
+                  {relationFor(selectedOther.id)?.favorite ? '⭐ Quitar favorito' : '⭐ Favorito'}</button>
+                <button className="ghost" onClick={() => setRelation(selectedOther.id, { blocked: !iBlocked })}>
+                  {iBlocked ? '✅ Desbloquear' : '🚫 Bloquear'}</button>
+              </>
+            )}
+          </div>
+
+          {selected.type === 'group' && (
+            <>
+              <h3 className="section">Miembros ({convMembers(selected.id).length})</h3>
+              {convMembers(selected.id).map((m) => (
+                <div key={m.user_id} className="person">
+                  <Avatar profile={profileById[m.user_id]} size={36} />
+                  <span className="conv-main">
+                    <b>{profileById[m.user_id]?.display_name || 'Usuario'}</b>
+                    <small>{m.role === 'owner' ? 'dueño' : m.role === 'admin' ? 'admin' : 'miembro'}</small>
+                  </span>
+                  {['owner', 'admin'].includes(selectedMine?.role) && m.user_id !== user.id && m.role !== 'owner' && (
+                    <button className="ghost small" onClick={async () => {
+                      const { error: e } = await supabase.rpc('oye_remove_group_member',
+                        { p_conversation: selected.id, p_user: m.user_id })
+                      if (e) return fail(e); loadAll()
+                    }}>Sacar</button>
+                  )}
+                </div>
+              ))}
+              {['owner', 'admin'].includes(selectedMine?.role) && (
+                <div className="add-member">
+                  <select value={addMemberId} onChange={(e) => setAddMemberId(e.target.value)}>
+                    <option value="">Añadir persona…</option>
+                    {profiles.filter((p) => !convMembers(selected.id).some((m) => m.user_id === p.id))
+                      .map((p) => <option key={p.id} value={p.id}>{p.display_name} (@{p.username})</option>)}
+                  </select>
+                  <button className="primary small" disabled={!addMemberId} onClick={async () => {
+                    const { error: e } = await supabase.rpc('oye_add_group_member',
+                      { p_conversation: selected.id, p_user: addMemberId })
+                    if (e) return fail(e); setAddMemberId(''); loadAll()
+                  }}>Añadir</button>
+                  <button className="ghost" onClick={async () => {
+                    const title = prompt('Nombre del grupo', selected.title)
+                    if (!title?.trim()) return
+                    const description = prompt('Descripción', selected.description || '') ?? selected.description
+                    const { error: e } = await supabase.from('oye_conversations')
+                      .update({ title: title.trim(), description }).eq('id', selected.id)
+                    if (e) return fail(e); loadAll()
+                  }}>✏️ Editar grupo</button>
+                </div>
+              )}
+              <button className="danger" onClick={async () => {
+                if (!confirm('¿Salir de este grupo?')) return
+                const { error: e } = await supabase.rpc('oye_leave_conversation', { p_conversation: selected.id })
+                if (e) return fail(e)
+                setSelectedId(null); setShowDetails(false); setMobileChat(false); loadAll()
+              }}>Salir del grupo</button>
+            </>
+          )}
+        </aside>
+      )}
+
+      {showGroup && (
+        <div className="modal-back" onClick={() => setShowGroup(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h2>Grupo nuevo</h2>
+            <input placeholder="Nombre del grupo" value={groupTitle} maxLength={80}
+              onChange={(e) => setGroupTitle(e.target.value)} autoFocus />
+            <div className="pick-list">
+              {profiles.filter((p) => p.id !== user.id && !relationFor(p.id)?.blocked).map((p) => (
+                <label key={p.id} className="person">
+                  <input type="checkbox" checked={groupSel.includes(p.id)}
+                    onChange={(e) => setGroupSel(e.target.checked ? [...groupSel, p.id] : groupSel.filter((x) => x !== p.id))} />
+                  <Avatar profile={p} size={36} />
+                  <span className="conv-main"><b>{p.display_name}</b><small>@{p.username}</small></span>
+                </label>
+              ))}
+              {profiles.length <= 1 && <p className="muted">Todavía no hay otras cuentas. Puedes crear el grupo y añadir gente después.</p>}
+            </div>
+            <div className="modal-actions">
+              <button className="ghost" onClick={() => setShowGroup(false)}>Cancelar</button>
+              <button className="primary" onClick={createGroup}>Crear grupo</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function AuthScreen({ theme, setTheme }) {
+  const [mode, setMode] = useState('in')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function submit(ev) {
+    ev.preventDefault(); setBusy(true); setMsg('')
+    const { data, error } = mode === 'in'
+      ? await supabase.auth.signInWithPassword({ email, password })
+      : await supabase.auth.signUp({ email, password })
+    setBusy(false)
+    if (error) return setMsg(error.message)
+    if (mode === 'up' && !data.session) {
+      setMsg('Cuenta creada. Revisa tu email para confirmarla y luego inicia sesión.')
+      setMode('in')
+    }
+  }
+  return (
+    <div className="center-screen">
+      <form className="card" onSubmit={submit}>
+        <div className="logo big-logo">O</div>
+        <h1>OyeChat</h1>
+        <p className="muted">Chats, grupos, fotos y notas de voz.</p>
+        <label>Email<input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" /></label>
+        <label>Contraseña<input type="password" required minLength={6} value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          autoComplete={mode === 'in' ? 'current-password' : 'new-password'} /></label>
+        {msg && <p className="notice">{msg}</p>}
+        <button className="primary" disabled={busy}>{busy ? 'Un momento…' : mode === 'in' ? 'Entrar' : 'Crear cuenta'}</button>
+        <button type="button" className="link" onClick={() => { setMode(mode === 'in' ? 'up' : 'in'); setMsg('') }}>
+          {mode === 'in' ? '¿No tienes cuenta? Créala' : '¿Ya tienes cuenta? Entra'}
+        </button>
+        <button type="button" className="link" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
+          {theme === 'dark' ? '☀️ Modo claro' : '🌙 Modo oscuro'}
+        </button>
+      </form>
+    </div>
+  )
+}
+
+function ProfileSetup({ user, onDone }) {
+  const [name, setName] = useState('')
+  const [username, setUsername] = useState('')
+  const [msg, setMsg] = useState('')
+  async function submit(ev) {
+    ev.preventDefault()
+    const clean = username.trim().replace(/^@/, '')
+    if (!/^[a-zA-Z0-9_]{3,30}$/.test(clean)) {
+      return setMsg('El usuario debe tener 3-30 letras, números o _ (sin espacios).')
+    }
+    const { data, error } = await supabase.from('oye_profiles')
+      .insert({ id: user.id, username: clean, display_name: name.trim() })
+      .select().single()
+    if (error) return setMsg(error.message.includes('duplicate') ? 'Ese usuario ya está cogido. Prueba otro.' : error.message)
+    onDone(data)
+  }
+  return (
+    <div className="center-screen">
+      <form className="card" onSubmit={submit}>
+        <div className="logo big-logo">O</div>
+        <h1>Tu perfil</h1>
+        <label>Nombre<input required maxLength={60} value={name} onChange={(e) => setName(e.target.value)} placeholder="Luis Enrique" /></label>
+        <label>Usuario<input required value={username} onChange={(e) => setUsername(e.target.value)} placeholder="luis" /></label>
+        {msg && <p className="notice">{msg}</p>}
+        <button className="primary">Empezar a chatear</button>
+        <button type="button" className="link" onClick={() => supabase.auth.signOut()}>Cerrar sesión</button>
+      </form>
+    </div>
+  )
+}

@@ -1,0 +1,112 @@
+# OyeChat 💬
+
+App de chat original en **React + Vite + Supabase**, lista para publicar gratis en **GitHub Pages**.
+En español, modo oscuro por defecto (con modo claro), para PC y móvil.
+
+## Lo que tiene
+
+- Cuentas con email y contraseña, perfil con foto, usuario y bio
+- Directorio de personas con búsqueda, chats 1 a 1 y grupos
+- Mensajes en tiempo real, "está escribiendo…", en línea / última vez, no leídos
+- Responder, editar y borrar tus mensajes, reacciones y emojis
+- Fotos, archivos y notas de voz (adjuntos privados, solo los ven los del chat)
+- Buscar chats, personas y texto dentro de mensajes
+- Fijar, silenciar y archivar chats · favoritos y bloqueos
+- Grupos: añadir/sacar miembros, editar nombre, salir (el dueño pasa al más antiguo)
+- Notificaciones del navegador mientras la página está abierta
+- Seguridad en la base de datos (RLS): nadie puede leer chats donde no está
+
+## Lo que NO tiene (a propósito, sin fakes)
+
+- Llamadas de voz/video
+- Notificaciones push con la página cerrada
+- Historias/stories ni cifrado de extremo a extremo
+- Carga los últimos 300 mensajes de cada chat y hasta 500 perfiles en el directorio
+
+---
+
+## Paso 1 · La base de datos (SQL)
+
+1. Entra a tu proyecto en **supabase.com**
+2. **SQL Editor → New query**
+3. Pega TODO el archivo [`supabase.sql`](./supabase.sql) y pulsa **Run**
+4. Si dice **"Success. No rows returned"**, quedó bien
+
+Todas las tablas llevan prefijo `oye_`, así que **no toca** las tablas que ya tienes
+(`profiles`, `posts`, `likes`, `reposts`, `follows`, `messages`, `notifications`).
+El SQL se puede correr otra vez sin borrar datos.
+
+## Paso 2 · Subir a GitHub
+
+Descomprime el zip primero. La forma más segura es con git, desde la carpeta del proyecto:
+
+```bash
+git init
+git add .
+git commit -m "OyeChat"
+git branch -M main
+git remote add origin https://github.com/TU-USUARIO/oyechat.git
+git push -u origin main
+```
+
+(Antes crea el repo vacío **oyechat** en github.com → New repository, sin README.)
+
+> ⚠️ Si subes los archivos arrastrando en la web de GitHub, asegúrate de que también
+> suba la carpeta oculta `.github` — sin ella no se publica sola. Con git no hay ese problema.
+
+## Paso 3 · Las dos claves (secrets)
+
+En tu repo: **Settings → Secrets and variables → Actions → New repository secret**.
+Crea estos dos, con el nombre exacto:
+
+| Nombre | Valor |
+|---|---|
+| `VITE_SUPABASE_URL` | `https://ldckvlxwxserxidbnwii.supabase.co` |
+| `VITE_SUPABASE_PUBLISHABLE_KEY` | tu clave publicable de Supabase (Settings → API) |
+
+La clave **no va escrita en el código**. Ojo con esto: al ser una app de navegador,
+esa clave publicable termina dentro de la página publicada — así funciona Supabase,
+y por eso la seguridad de verdad son las políticas RLS del SQL. Lo que **nunca** debes
+usar aquí es la clave `service_role`.
+
+## Paso 4 · Encender GitHub Pages
+
+1. En el repo: **Settings → Pages**
+2. En **Build and deployment → Source**, elige **GitHub Actions**
+3. Ve a la pestaña **Actions**; si el workflow ya corrió antes de poner los secrets,
+   ábrelo y pulsa **Re-run jobs** (o sube cualquier cambio)
+4. Cuando termine en verde, tu app queda en
+   `https://TU-USUARIO.github.io/oyechat/`
+
+De ahí en adelante, cada `git push` a `main` la vuelve a publicar sola.
+
+## Paso 5 · Avisarle a Supabase tu dirección
+
+En Supabase: **Authentication → URL Configuration**
+
+- **Site URL**: `https://TU-USUARIO.github.io/oyechat/`
+- **Redirect URLs**: añade la misma
+
+Si quieres que la gente entre sin confirmar el email:
+**Authentication → Sign In / Providers → Email** y apaga **Confirm email**.
+(Déjalo encendido si prefieres emails verificados; la app avisa que revisen su correo.)
+
+## Correrlo en tu PC
+
+```bash
+cp .env.example .env    # y pega tu clave publicable dentro de .env
+npm install
+npm run dev
+```
+
+El `.env` está en `.gitignore`, así que no se sube a GitHub.
+
+## Estructura
+
+```
+src/App.jsx            toda la app (auth, chats, grupos, ajustes)
+src/supabaseClient.js  conexión a Supabase desde variables de entorno
+src/styles.css         diseño original, oscuro/claro
+supabase.sql           tablas oye_*, RLS, funciones, storage y realtime
+.github/workflows/     publicación automática en GitHub Pages
+```
