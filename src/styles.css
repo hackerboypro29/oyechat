@@ -60,6 +60,69 @@ small { color: var(--muted); }
 .card code { background: var(--pane2); padding: 2px 6px; border-radius: 6px; font-size: 12px; }
 .notice { background: var(--pane2); border: 1px solid var(--line); border-radius: 12px; padding: 10px; font-size: 14px; margin: 0; }
 
+/* Pantalla al volver del enlace de verificación del correo */
+.verify-screen { position: relative; overflow: hidden; }
+.verify-screen::before, .verify-screen::after {
+  content: ''; position: absolute; border-radius: 50%; filter: blur(8px); pointer-events: none;
+}
+.verify-screen::before {
+  width: 420px; height: 420px; left: -130px; top: -150px;
+  background: radial-gradient(circle, rgba(124,92,255,.34), transparent 68%);
+}
+.verify-screen::after {
+  width: 460px; height: 460px; right: -150px; bottom: -170px;
+  background: radial-gradient(circle, rgba(31,200,169,.27), transparent 68%);
+}
+.verify-card {
+  position: relative; z-index: 1; width: min(440px, 100%); padding: 44px 36px 34px;
+  gap: 12px; justify-items: center; border-radius: 30px;
+  animation: verify-rise .55s cubic-bezier(.2,.9,.25,1.15) both;
+}
+.verify-card::before {
+  content: ''; position: absolute; inset: 0 0 auto; height: 6px; border-radius: 30px 30px 0 0;
+  background: linear-gradient(90deg, var(--accent), var(--accent2));
+}
+.verify-card h1 { font-size: 29px; line-height: 1.15; letter-spacing: -.02em; }
+.verify-mark { position: relative; width: 118px; height: 118px; display: grid; place-items: center; margin-bottom: 8px; }
+.verify-ring {
+  position: absolute; inset: 0; border-radius: 50%;
+  background: conic-gradient(from 210deg, var(--accent), var(--accent2), transparent 72%, var(--accent));
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px));
+  animation: verify-spin 7s linear infinite;
+}
+.verify-logo {
+  width: 82px; height: 82px; border-radius: 25px; font-size: 43px;
+  box-shadow: 0 16px 42px rgba(124,92,255,.48), 0 8px 30px rgba(31,200,169,.28);
+}
+.verify-badge {
+  position: absolute; right: 2px; bottom: 4px; width: 38px; height: 38px; border-radius: 50%;
+  display: grid; place-items: center; color: #fff; background: var(--accent2);
+  border: 4px solid var(--pane); box-shadow: 0 8px 22px rgba(31,200,169,.42);
+  animation: verify-pop .45s .28s cubic-bezier(.2,.9,.25,1.4) both;
+}
+.verify-badge svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.verify-check { stroke-dasharray: 24; stroke-dashoffset: 24; animation: verify-draw .5s .55s ease-out forwards; }
+.verify-card.is-error .verify-badge { background: var(--danger); box-shadow: 0 8px 22px rgba(214,69,69,.34); }
+.verify-card.is-error .verify-ring { opacity: .55; animation-duration: 14s; }
+.verify-eyebrow {
+  margin: 0; color: var(--accent2); font-size: 12px; font-weight: 800;
+  letter-spacing: .18em; text-transform: uppercase;
+}
+.verify-text { margin: 2px 0 8px; color: var(--muted); font-size: 16px; line-height: 1.6; max-width: 34ch; }
+.verify-button { width: 100%; padding: 14px 20px; border-radius: 15px; font-size: 16px; box-shadow: 0 12px 28px rgba(124,92,255,.32); }
+.verify-button:not(:disabled):hover { filter: brightness(1.08); transform: translateY(-1px); }
+.verify-note { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+@keyframes verify-rise { from { opacity: 0; transform: translateY(18px) scale(.98); } to { opacity: 1; transform: none; } }
+@keyframes verify-spin { to { transform: rotate(360deg); } }
+@keyframes verify-pop { from { opacity: 0; transform: scale(.35); } to { opacity: 1; transform: scale(1); } }
+@keyframes verify-draw { to { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .verify-card, .verify-ring, .verify-badge, .verify-check { animation: none; }
+  .verify-check { stroke-dashoffset: 0; }
+  .verify-button:not(:disabled):hover { transform: none; }
+}
+
 .shell { height: 100dvh; display: grid; grid-template-columns: 72px 360px 1fr; }
 .shell.with-details { grid-template-columns: 72px 340px 1fr 300px; }
 .toast {

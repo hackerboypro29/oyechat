@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { supabase, isConfigured } from './supabaseClient'
+import { supabase, isConfigured, authCallback, clearAuthCallbackUrl } from './supabaseClient'
 
 const EMOJIS = ['😀','😂','😍','🥰','😎','🤔','😴','🙌','👍','👏','🔥','❤️','💯','🎉','😢','😡','🙏','👀','💪','🌙','☀️','🍕','⚽','🎵']
 const REACTIONS = ['❤️','😂','😮','😢','👍','🔥']
@@ -50,7 +50,10 @@ export default function App() {
   const [theme, setTheme] = useState(() => localStorage.getItem('oye-theme') || 'dark')
   const [user, setUser] = useState(null)
   const [profile, setProfile] = useState(null)
+  const [profileLoadedFor, setProfileLoadedFor] = useState(null)
   const [authReady, setAuthReady] = useState(false)
+  const [verification, setVerification] = useState(authCallback)
+  const [verificationTimedOut, setVerificationTimedOut] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [profiles, setProfiles] = useState([])
@@ -97,6 +100,14 @@ export default function App() {
     document.documentElement.dataset.theme = theme
     localStorage.setItem('oye-theme', theme)
   }, [theme])
+
+  // Si la sesión tarda demasiado, la pantalla de verificación no debe
+  // dejar a nadie atrapado: el botón se activa y sigue el flujo normal.
+  useEffect(() => {
+    if (verification?.status !== 'verified') return
+    const timer = setTimeout(() => setVerificationTimedOut(true), 6000)
+    return () => clearTimeout(timer)
+  }, [verification?.status])
 
   const profileById = useMemo(() => Object.fromEntries(profiles.map((p) => [p.id, p])), [profiles])
   const myMember = (convId) => members.find((m) => m.conversation_id === convId && m.user_id === user?.id)
@@ -174,12 +185,16 @@ export default function App() {
   // Perfil propio
   useEffect(() => {
     if (!user) return
+    let alive = true
     supabase.from('oye_profiles').select('*').eq('id', user.id).maybeSingle()
       .then(({ data, error: e }) => {
+        if (!alive) return
         if (e) fail(e)
         setProfile(data || null)
+        setProfileLoadedFor(user.id)
         if (data) { setEditName(data.display_name); setEditBio(data.bio || '') }
       })
+    return () => { alive = false }
   }, [user?.id])
 
   // Datos + realtime + presencia
@@ -421,6 +436,8 @@ export default function App() {
     .filter(([id]) => id)).values()]
     .sort((a, b) => isOnline(b.person) - isOnline(a.person)).slice(0, 10)
 
+  const profileReady = !user || profileLoadedFor === user.id
+
   if (!isConfigured) return (
     <div className="center-screen">
       <div className="card">
@@ -432,8 +449,18 @@ export default function App() {
       </div>
     </div>
   )
+  if (verification) return (
+    <VerificationScreen
+      verification={verification}
+      ready={(authReady && profileReady) || verificationTimedOut}
+      user={user}
+      profile={profile}
+      onContinue={() => { clearAuthCallbackUrl(); setVerification(null) }}
+    />
+  )
   if (!authReady) return <div className="center-screen"><div className="logo pulse">O</div></div>
   if (!user) return <AuthScreen theme={theme} setTheme={setTheme} />
+  if (!profileReady) return <div className="center-screen"><div className="logo pulse">O</div></div>
   if (!profile) return (
     <ProfileSetup user={user} onDone={(p) => { setProfile(p); setEditName(p.display_name); setEditBio(p.bio || '') }} />
   )
@@ -833,6 +860,56 @@ export default function App() {
   )
 }
 
+function VerificationScreen({ verification, ready, user, profile, onContinue }) {
+  const verified = verification.status === 'verified'
+  const expired = verification.code === 'otp_expired'
+  const buttonText = verified && !ready
+    ? 'Preparando tu cuenta…'
+    : verified
+      ? user ? (profile ? 'Entrar a OyeChat' : 'Crear mi perfil') : 'Iniciar sesión'
+      : user ? 'Volver a OyeChat' : 'Volver a iniciar sesión'
+
+  return (
+    <div className="center-screen verify-screen">
+      <main className={`card verify-card ${verified ? 'is-verified' : 'is-error'}`}>
+        <div className="verify-mark" aria-hidden="true">
+          <span className="verify-ring" />
+          <div className="logo verify-logo">O</div>
+          <span className="verify-badge">
+            <svg viewBox="0 0 24 24" focusable="false">
+              {verified
+                ? <path className="verify-check" d="M5 12.5 10 17.5 19 7" />
+                : <path className="verify-cross" d="M7 7 17 17M17 7 7 17" />}
+            </svg>
+          </span>
+        </div>
+        <p className="verify-eyebrow">OyeChat</p>
+        <h1>{verified ? '¡Cuenta verificada!' : 'Este enlace ya no funciona'}</h1>
+        <p className="verify-text">
+          {verified
+            ? 'Tu correo quedó confirmado, mi hermano. Ya estás dentro: ahora sí, a chatear.'
+            : expired
+              ? 'El enlace de verificación venció o ya fue usado. No pasa nada: vuelve a iniciar sesión para seguir.'
+              : 'El enlace de verificación no es válido o ya fue usado. Vuelve a iniciar sesión para seguir.'}
+        </p>
+        <button
+          type="button"
+          className="primary verify-button"
+          disabled={verified && !ready}
+          onClick={onContinue}
+        >
+          {buttonText}
+        </button>
+        <p className="verify-note">
+          {verified && !ready
+            ? 'Un momentito, estamos cargando tu sesión…'
+            : 'Chats, grupos, fotos y notas de voz.'}
+        </p>
+      </main>
+    </div>
+  )
+}
+
 function AuthScreen({ theme, setTheme }) {
   const [mode, setMode] = useState('in')
   const [email, setEmail] = useState('')
@@ -844,7 +921,10 @@ function AuthScreen({ theme, setTheme }) {
     ev.preventDefault(); setBusy(true); setMsg('')
     const { data, error } = mode === 'in'
       ? await supabase.auth.signInWithPassword({ email, password })
-      : await supabase.auth.signUp({ email, password })
+      : await supabase.auth.signUp({
+          email, password,
+          options: { emailRedirectTo: `${window.location.origin}${window.location.pathname}` },
+        })
     setBusy(false)
     if (error) return setMsg(error.message)
     if (mode === 'up' && !data.session) {
