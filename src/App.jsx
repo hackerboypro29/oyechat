@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase, isConfigured, authCallback, clearAuthCallbackUrl } from './supabaseClient'
+import CallManager from './CallManager'
 
 const EMOJIS = ['😀','😂','😍','🥰','😎','🤔','😴','🙌','👍','👏','🔥','❤️','💯','🎉','😢','😡','🙏','👀','💪','🌙','☀️','🍕','⚽','🎵']
 const REACTIONS = ['❤️','😂','😮','😢','👍','🔥']
@@ -88,6 +89,7 @@ export default function App() {
   const fileRef = useRef(null)
   const recorderRef = useRef(null)
   const typingChannelRef = useRef(null)
+  const callManagerRef = useRef(null)
   const lastTypingRef = useRef(0)
   const selectedRef = useRef(null)
   const membersRef = useRef([])
@@ -664,6 +666,16 @@ export default function App() {
                       : isOnline(selectedOther) ? 'en línea' : selectedOther ? `última vez ${fmtTime(selectedOther.last_seen)}` : ''}
                 </small>
               </span>
+              {selected.type === 'direct' && selectedOther && !iBlocked && (
+                <span className="call-actions">
+                  <button type="button" title={`Llamada de audio con ${selectedOther.display_name}`}
+                    aria-label={`Llamada de audio con ${selectedOther.display_name}`}
+                    onClick={() => callManagerRef.current?.startCall(selectedOther, 'audio')}>📞</button>
+                  <button type="button" title={`Videollamada con ${selectedOther.display_name}`}
+                    aria-label={`Videollamada con ${selectedOther.display_name}`}
+                    onClick={() => callManagerRef.current?.startCall(selectedOther, 'video')}>🎥</button>
+                </span>
+              )}
               <button title="Detalles" onClick={() => setShowDetails(!showDetails)}>ⓘ</button>
             </header>
 
@@ -856,6 +868,14 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <CallManager
+        ref={callManagerRef}
+        user={user}
+        profile={profile}
+        profiles={profiles}
+        blockedIds={relations.filter((r) => r.blocked).map((r) => r.other_id)}
+      />
     </div>
   )
 }
