@@ -590,4 +590,1026 @@ begin
 end;
 $$;
 
+-- ============================================================
+-- Sistema de administración
+--
+-- Super admin y admins con permisos, grupos públicos/privados, grupo
+-- cerrado (solo escriben dueño y admins), sacar / banear / silenciar en
+-- un grupo, borrar mensajes de otros, roles del grupo y bloqueo o
+-- silencio global de cuentas. Todo se impone en el servidor (RLS +
+-- RPC), no solo en la pantalla.
+--
+-- Esta sección va al final a propósito: reemplaza oye_can_send, los RPC
+-- de crear chats y manejar miembros y varias políticas de arriba por
+-- las versiones con reglas de administración. El resultado de correr
+-- este archivo entero en un proyecto nuevo es el mismo que el de
+-- aplicar admin-migration.sql sobre el esquema original, y se puede
+-- correr más de una vez sin borrar datos. Aquí no hay ningún correo ni
+-- cuenta sembrada: al final queda un ejemplo comentado.
+-- ============================================================
+
+-- ---------------- Columnas y tablas de administración ----------------
+-- Ojo: oye_members.muted es la preferencia personal de notificaciones
+-- (silenciar el chat para mí). NO se reutiliza: el silencio puesto por
+-- un admin vive aparte, en oye_members.admin_muted.
+
+alter table public.oye_conversations
+  add column if not exists visibility text not null default 'private'
+    check (visibility in ('private','public'));
+alter table public.oye_conversations
+  add column if not exists locked boolean not null default false;
+alter table public.oye_members
+  add column if not exists admin_muted boolean not null default false;
+
+-- Admins globales. La llave apunta a auth.users (no al perfil), así el
+-- super admin puede sembrarse aunque todavía no haya creado su perfil.
+-- Permisos posibles: kick, ban, mute, delete_messages, manage_groups,
+-- manage_users, grant_admin. El super admin puede con todo.
+create table if not exists public.oye_admins (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  is_super boolean not null default false,
+  permissions text[] not null default '{}'
+    check (permissions <@ array['kick','ban','mute','delete_messages',
+                                 'manage_groups','manage_users','grant_admin']::text[]),
+  granted_by uuid references auth.users(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- Bloqueo / silencio global de una cuenta.
+create table if not exists public.oye_user_restrictions (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  banned boolean not null default false,
+  muted boolean not null default false,
+  reason text not null default '' check (char_length(reason) <= 500),
+  updated_by uuid references auth.users(id) on delete set null,
+  updated_at timestamptz not null default now()
+);
+
+-- Baneos por grupo: la persona sale del grupo y no puede volver a entrar
+-- ni ser añadida hasta que se le quite el baneo.
+create table if not exists public.oye_group_bans (
+  conversation_id uuid not null references public.oye_conversations(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  banned_by uuid references auth.users(id) on delete set null,
+  created_at timestamptz not null default now(),
+  primary key (conversation_id, user_id)
+);
+
+create index if not exists oye_conversations_public_idx
+  on public.oye_conversations (type, visibility, last_message_at desc);
+create index if not exists oye_group_bans_user_idx
+  on public.oye_group_bans (user_id);
+
+-- ---------------- Funciones de ayuda de administración ----------------
+-- security definer igual que las demás: leen las tablas sin pasar otra
+-- vez por RLS, así no hay recursión. Las que miran restricciones solo
+-- miran al usuario que llama, nunca dejan espiar a otro.
+
+create or replace function public.oye_all_permissions()
+returns text[]
+language sql immutable set search_path = public
+as $$
+  select array['kick','ban','mute','delete_messages',
+               'manage_groups','manage_users','grant_admin']::text[];
+$$;
+
+-- Los admins son legibles por quien tiene sesión, así que preguntar por
+-- otro no filtra nada que el RLS no deje ver.
+create or replace function public.oye_user_is_super_admin(p_user uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.oye_admins
+    where user_id = p_user and is_super
+  );
+$$;
+
+create or replace function public.oye_is_super_admin()
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select public.oye_user_is_super_admin(auth.uid());
+$$;
+
+create or replace function public.oye_is_admin()
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.oye_admins where user_id = auth.uid()
+  );
+$$;
+
+-- El super admin tiene todos los permisos, tenga lo que tenga guardado.
+create or replace function public.oye_has_permission(p_permission text)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.oye_admins
+    where user_id = auth.uid()
+      and (is_super or p_permission = any (permissions))
+  );
+$$;
+
+create or replace function public.oye_im_globally_banned()
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.oye_user_restrictions
+    where user_id = auth.uid() and banned
+  );
+$$;
+
+create or replace function public.oye_im_globally_muted()
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.oye_user_restrictions
+    where user_id = auth.uid() and muted
+  );
+$$;
+
+-- Con sesión y sin bloqueo global. Una cuenta bloqueada no escribe,
+-- no crea chats ni modera, aunque conserve permisos de admin.
+create or replace function public.oye_require_active_user()
+returns uuid
+language plpgsql stable security definer set search_path = public
+as $$
+begin
+  if auth.uid() is null then raise exception 'No has iniciado sesión'; end if;
+  if public.oye_im_globally_banned() then
+    raise exception 'Tu cuenta está bloqueada por un administrador';
+  end if;
+  return auth.uid();
+end;
+$$;
+
+-- Grupo que un admin global con manage_groups puede inspeccionar.
+-- Para cualquier otro devuelve false, sin revelar si el grupo existe.
+create or replace function public.oye_is_managed_group(p_conversation uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select public.oye_has_permission('manage_groups')
+  and exists (
+    select 1 from public.oye_conversations
+    where id = p_conversation and type = 'group'
+  );
+$$;
+
+-- Reemplaza el oye_can_send original. Como los mensajes y Storage ya
+-- pasan por aquí, todo esto se aplica de una vez:
+-- miembro + sin bloqueo/silencio global + sin silencio de admin en el
+-- grupo + sin baneo del grupo + en un grupo cerrado (locked) solo el
+-- dueño, sus admins o un admin global con manage_groups (el super
+-- incluido) + en chats 1 a 1 sin bloqueo personal en ninguna dirección.
+create or replace function public.oye_can_send(p_conversation uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.oye_conversations c
+    join public.oye_members mb
+      on mb.conversation_id = c.id and mb.user_id = auth.uid()
+    where c.id = p_conversation
+      and not mb.admin_muted
+      and not public.oye_im_globally_banned()
+      and not public.oye_im_globally_muted()
+      and not exists (
+        select 1 from public.oye_group_bans gb
+        where gb.conversation_id = c.id and gb.user_id = auth.uid()
+      )
+      and (c.type <> 'group' or not c.locked
+           or mb.role in ('owner','admin')
+           or public.oye_has_permission('manage_groups'))
+      and not exists (
+        select 1
+        from public.oye_members other
+        join public.oye_relations r
+          on r.blocked
+         and ((r.user_id = other.user_id and r.other_id = auth.uid())
+           or (r.user_id = auth.uid() and r.other_id = other.user_id))
+        where c.type = 'direct'
+          and other.conversation_id = c.id
+          and other.user_id <> auth.uid()
+      )
+  );
+$$;
+
+-- Reaccionar pide lo mismo que escribir en ese chat (un silenciado o
+-- bloqueado tampoco reacciona), y no a un mensaje ya borrado.
+create or replace function public.oye_can_react(p_message uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.oye_messages m
+    where m.id = p_message
+      and m.deleted_at is null
+      and public.oye_can_send(m.conversation_id)
+  );
+$$;
+
+-- Comprueba que es un grupo y que quien llama lo puede moderar con ese
+-- permiso: dueño o admin del grupo, o admin global con el permiso
+-- concreto (el super siempre). Devuelve mi rol en el grupo (null si
+-- modero desde fuera, sin ser miembro).
+create or replace function public.oye_prepare_group_moderation(
+  p_conversation uuid, p_permission text)
+returns text
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_role text;
+begin
+  perform public.oye_require_active_user();
+  if not exists (
+    select 1 from public.oye_conversations
+    where id = p_conversation and type = 'group'
+  ) then
+    raise exception 'Eso no es un grupo';
+  end if;
+  v_role := public.oye_my_role(p_conversation);
+  if coalesce(v_role,'') not in ('owner','admin')
+     and not public.oye_has_permission(p_permission) then
+    raise exception 'No tienes permiso para moderar este grupo';
+  end if;
+  return v_role;
+end;
+$$;
+
+-- Jerarquía al moderar a una persona de un grupo. Devuelve su rol en el
+-- grupo (null si no es miembro). Reglas:
+--   · nada contra uno mismo (para salir está "salir del grupo")
+--   · el super admin está protegido de todo el mundo
+--   · al dueño no se le saca ni se le banea (p_protect_owner)
+--   · un admin del grupo no actúa sobre otro admin del grupo, salvo que
+--     además tenga el permiso global concreto; el dueño sí puede
+create or replace function public.oye_moderation_target_role(
+  p_conversation uuid, p_user uuid, p_permission text, p_protect_owner boolean)
+returns text
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_my_role text;
+  v_target_role text;
+begin
+  v_my_role := public.oye_prepare_group_moderation(p_conversation, p_permission);
+  if p_user = auth.uid() then
+    raise exception 'No puedes hacer eso contigo mismo';
+  end if;
+  if public.oye_user_is_super_admin(p_user) then
+    raise exception 'El super admin está protegido';
+  end if;
+  select role into v_target_role from public.oye_members
+  where conversation_id = p_conversation and user_id = p_user;
+  if v_target_role = 'owner' and p_protect_owner then
+    raise exception 'No se puede hacer eso al dueño del grupo';
+  end if;
+  if v_target_role = 'admin' and v_my_role = 'admin'
+     and not public.oye_has_permission(p_permission) then
+    raise exception 'Un admin del grupo no puede actuar sobre otro admin';
+  end if;
+  return v_target_role;
+end;
+$$;
+
+-- ---------------- RPC: chats y grupos, con las reglas nuevas ----------------
+
+-- Igual que el original, pero una cuenta bloqueada no abre chats y no
+-- se abren chats nuevos con una cuenta bloqueada.
+create or replace function public.oye_create_direct_chat(p_other uuid)
+returns uuid
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_me uuid;
+  v_key text;
+  v_id uuid;
+begin
+  v_me := public.oye_require_active_user();
+  if p_other = v_me then raise exception 'No puedes abrir un chat contigo mismo'; end if;
+  if not exists (select 1 from public.oye_profiles where id = v_me) then
+    raise exception 'Primero crea tu perfil';
+  end if;
+  if not exists (select 1 from public.oye_profiles where id = p_other) then
+    raise exception 'Ese usuario no existe';
+  end if;
+  if exists (
+    select 1 from public.oye_user_restrictions where user_id = p_other and banned
+  ) then
+    raise exception 'Esa cuenta está bloqueada';
+  end if;
+  if exists (
+    select 1 from public.oye_relations
+    where blocked and ((user_id = v_me and other_id = p_other)
+                    or (user_id = p_other and other_id = v_me))
+  ) then
+    raise exception 'Hay un bloqueo entre ustedes';
+  end if;
+
+  v_key := least(v_me::text, p_other::text) || ':' || greatest(v_me::text, p_other::text);
+
+  select id into v_id from public.oye_conversations where direct_key = v_key;
+  if v_id is null then
+    insert into public.oye_conversations (type, direct_key, created_by)
+    values ('direct', v_key, v_me)
+    on conflict (direct_key) do nothing
+    returning id into v_id;
+    if v_id is null then
+      select id into v_id from public.oye_conversations where direct_key = v_key;
+    end if;
+  end if;
+
+  insert into public.oye_members (conversation_id, user_id, role)
+  values (v_id, v_me, 'member'), (v_id, p_other, 'member')
+  on conflict do nothing;
+
+  return v_id;
+end;
+$$;
+
+-- La versión vieja de 2 argumentos se borra: con la nueva de 3 (y sus
+-- valores por defecto) las llamadas quedarían ambiguas.
+drop function if exists public.oye_create_group(text, uuid[]);
+
+create or replace function public.oye_create_group(
+  p_title text,
+  p_member_ids uuid[] default '{}',
+  p_visibility text default 'private'
+)
+returns uuid
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_me uuid;
+  v_id uuid;
+  v_visibility text := coalesce(p_visibility, 'private');
+begin
+  v_me := public.oye_require_active_user();
+  if not exists (select 1 from public.oye_profiles where id = v_me) then
+    raise exception 'Primero crea tu perfil';
+  end if;
+  if char_length(trim(coalesce(p_title,''))) = 0 then raise exception 'El grupo necesita un nombre'; end if;
+  if v_visibility not in ('private','public') then
+    raise exception 'La visibilidad debe ser private o public';
+  end if;
+
+  insert into public.oye_conversations (type, title, created_by, visibility)
+  values ('group', left(trim(p_title), 80), v_me, v_visibility)
+  returning id into v_id;
+
+  insert into public.oye_members (conversation_id, user_id, role)
+  values (v_id, v_me, 'owner');
+
+  -- Las cuentas bloqueadas no entran ni de salida.
+  insert into public.oye_members (conversation_id, user_id, role)
+  select v_id, p.id, 'member'
+  from public.oye_profiles p
+  where p.id = any (coalesce(p_member_ids, '{}'::uuid[])) and p.id <> v_me
+    and not exists (
+      select 1 from public.oye_user_restrictions r
+      where r.user_id = p.id and r.banned
+    )
+  on conflict do nothing;
+
+  return v_id;
+end;
+$$;
+
+create or replace function public.oye_add_group_member(p_conversation uuid, p_user uuid)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+begin
+  perform public.oye_prepare_group_moderation(p_conversation, 'manage_groups');
+  if not exists (select 1 from public.oye_profiles where id = p_user) then
+    raise exception 'Ese usuario no existe';
+  end if;
+  if exists (
+    select 1 from public.oye_group_bans
+    where conversation_id = p_conversation and user_id = p_user
+  ) then
+    raise exception 'Esa persona está baneada de este grupo';
+  end if;
+  if exists (
+    select 1 from public.oye_user_restrictions where user_id = p_user and banned
+  ) then
+    raise exception 'Esa cuenta está bloqueada';
+  end if;
+  insert into public.oye_members (conversation_id, user_id, role)
+  values (p_conversation, p_user, 'member')
+  on conflict do nothing;
+end;
+$$;
+
+-- Sacar del grupo (kick). Puede volver si lo añaden o si el grupo es
+-- público; para que no vuelva, baneo del grupo.
+create or replace function public.oye_remove_group_member(p_conversation uuid, p_user uuid)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_target_role text;
+begin
+  v_target_role := public.oye_moderation_target_role(p_conversation, p_user, 'kick', true);
+  if v_target_role is null then return; end if;
+  delete from public.oye_members
+  where conversation_id = p_conversation and user_id = p_user;
+end;
+$$;
+
+-- Banear / desbanear del grupo. Al banear también sale del grupo.
+-- Se puede banear a quien ya no es miembro, para que no vuelva.
+create or replace function public.oye_ban_group_member(
+  p_conversation uuid, p_user uuid, p_banned boolean)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+begin
+  if p_banned is null then raise exception 'Falta decir si se banea o se desbanea'; end if;
+  perform public.oye_moderation_target_role(p_conversation, p_user, 'ban', true);
+  if p_banned then
+    if not exists (select 1 from public.oye_profiles where id = p_user) then
+      raise exception 'Ese usuario no existe';
+    end if;
+    insert into public.oye_group_bans (conversation_id, user_id, banned_by)
+    values (p_conversation, p_user, auth.uid())
+    on conflict do nothing;
+    delete from public.oye_members
+    where conversation_id = p_conversation and user_id = p_user;
+  else
+    delete from public.oye_group_bans
+    where conversation_id = p_conversation and user_id = p_user;
+  end if;
+end;
+$$;
+
+-- Silencio dentro del grupo (admin_muted). Al dueño solo lo silencia
+-- —o le quita el silencio— el super admin.
+create or replace function public.oye_mute_group_member(
+  p_conversation uuid, p_user uuid, p_muted boolean)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_target_role text;
+begin
+  if p_muted is null then raise exception 'Falta decir si se silencia o no'; end if;
+  v_target_role := public.oye_moderation_target_role(p_conversation, p_user, 'mute', false);
+  if v_target_role is null then raise exception 'Esa persona no está en el grupo'; end if;
+  if v_target_role = 'owner' and not public.oye_is_super_admin() then
+    raise exception 'Al dueño del grupo solo lo puede silenciar el super admin';
+  end if;
+  update public.oye_members set admin_muted = p_muted
+  where conversation_id = p_conversation and user_id = p_user;
+end;
+$$;
+
+-- Subir a admin del grupo o bajar a miembro. Solo el dueño o un admin
+-- global con manage_groups (el super incluido). El rol de dueño no se
+-- da ni se quita aquí: se hereda si el dueño se va.
+create or replace function public.oye_set_group_role(
+  p_conversation uuid, p_user uuid, p_role text)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_target_role text;
+begin
+  perform public.oye_require_active_user();
+  if p_role not in ('admin','member') then
+    raise exception 'El rol debe ser admin o member';
+  end if;
+  if coalesce(public.oye_my_role(p_conversation),'') <> 'owner'
+     and not public.oye_has_permission('manage_groups') then
+    raise exception 'Solo el dueño o un admin global puede cambiar roles';
+  end if;
+  v_target_role := public.oye_moderation_target_role(
+    p_conversation, p_user, 'manage_groups', true);
+  if v_target_role is null then raise exception 'Esa persona no está en el grupo'; end if;
+  update public.oye_members set role = p_role
+  where conversation_id = p_conversation and user_id = p_user;
+end;
+$$;
+
+-- Grupos públicos para explorar, con si ya estoy dentro o baneado.
+-- Los mensajes siguen siendo solo para miembros.
+create or replace function public.oye_public_groups()
+returns table (
+  id uuid, title text, description text, locked boolean,
+  member_count bigint, joined boolean, banned boolean
+)
+language sql stable security definer set search_path = public
+as $$
+  select c.id, c.title, c.description, c.locked,
+    (select count(*) from public.oye_members mb
+     where mb.conversation_id = c.id),
+    exists (select 1 from public.oye_members mb
+            where mb.conversation_id = c.id and mb.user_id = auth.uid()),
+    exists (select 1 from public.oye_group_bans gb
+            where gb.conversation_id = c.id and gb.user_id = auth.uid())
+  from public.oye_conversations c
+  where c.type = 'group' and c.visibility = 'public'
+  order by c.last_message_at desc;
+$$;
+
+-- Entrar a un grupo público. Un grupo cerrado (locked) deja entrar y
+-- leer; lo que cierra es escribir.
+create or replace function public.oye_join_public_group(p_conversation uuid)
+returns uuid
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_me uuid;
+begin
+  v_me := public.oye_require_active_user();
+  if not exists (select 1 from public.oye_profiles where id = v_me) then
+    raise exception 'Primero crea tu perfil';
+  end if;
+  if not exists (
+    select 1 from public.oye_conversations
+    where id = p_conversation and type = 'group' and visibility = 'public'
+  ) then
+    raise exception 'Ese grupo no es público';
+  end if;
+  if exists (
+    select 1 from public.oye_group_bans
+    where conversation_id = p_conversation and user_id = v_me
+  ) then
+    raise exception 'Estás baneado de este grupo';
+  end if;
+  insert into public.oye_members (conversation_id, user_id, role)
+  values (p_conversation, v_me, 'member')
+  on conflict do nothing;
+  return p_conversation;
+end;
+$$;
+
+-- Nombre, descripción, visibilidad y cierre del grupo. Un null deja
+-- ese dato como estaba.
+create or replace function public.oye_update_group_settings(
+  p_conversation uuid, p_title text, p_description text,
+  p_visibility text, p_locked boolean)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+begin
+  perform public.oye_prepare_group_moderation(p_conversation, 'manage_groups');
+  if p_title is not null and char_length(trim(p_title)) = 0 then
+    raise exception 'El grupo necesita un nombre';
+  end if;
+  if p_visibility is not null and p_visibility not in ('private','public') then
+    raise exception 'La visibilidad debe ser private o public';
+  end if;
+  update public.oye_conversations
+  set title       = case when p_title is null then title
+                         else left(trim(p_title), 80) end,
+      description = case when p_description is null then description
+                         else left(trim(p_description), 240) end,
+      visibility  = coalesce(p_visibility, visibility),
+      locked      = coalesce(p_locked, locked),
+      updated_at  = now()
+  where id = p_conversation;
+end;
+$$;
+
+-- Borrar el grupo entero: el dueño o un admin global con manage_groups.
+create or replace function public.oye_delete_group(p_conversation uuid)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+begin
+  perform public.oye_require_active_user();
+  if not exists (
+    select 1 from public.oye_conversations
+    where id = p_conversation and type = 'group'
+  ) then
+    raise exception 'Eso no es un grupo';
+  end if;
+  if coalesce(public.oye_my_role(p_conversation),'') <> 'owner'
+     and not public.oye_has_permission('manage_groups') then
+    raise exception 'Solo el dueño o un admin global puede borrar el grupo';
+  end if;
+  delete from public.oye_conversations where id = p_conversation;
+end;
+$$;
+
+-- Borrado suave de un mensaje: el propio siempre; el de otro, solo en
+-- grupos y siendo dueño/admin del grupo o con delete_messages global.
+-- Los mensajes del super admin no los borra nadie más, y un admin del
+-- grupo sin permiso global no borra los del dueño ni los de otro admin.
+create or replace function public.oye_admin_delete_message(p_message uuid)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_me uuid;
+  v_msg public.oye_messages%rowtype;
+  v_my_role text;
+  v_sender_role text;
+begin
+  v_me := public.oye_require_active_user();
+  select * into v_msg from public.oye_messages where id = p_message;
+  if not found then raise exception 'Ese mensaje no existe'; end if;
+  if v_msg.deleted_at is not null then return; end if;
+
+  if v_msg.sender_id <> v_me then
+    if not exists (
+      select 1 from public.oye_conversations
+      where id = v_msg.conversation_id and type = 'group'
+    ) then
+      raise exception 'En un chat privado cada quien borra solo lo suyo';
+    end if;
+    if public.oye_user_is_super_admin(v_msg.sender_id) then
+      raise exception 'El super admin está protegido';
+    end if;
+    v_my_role := public.oye_my_role(v_msg.conversation_id);
+    if coalesce(v_my_role,'') not in ('owner','admin')
+       and not public.oye_has_permission('delete_messages') then
+      raise exception 'No tienes permiso para borrar mensajes de otros';
+    end if;
+    select role into v_sender_role from public.oye_members
+    where conversation_id = v_msg.conversation_id and user_id = v_msg.sender_id;
+    if v_my_role = 'admin' and v_sender_role in ('owner','admin')
+       and not public.oye_has_permission('delete_messages') then
+      raise exception 'Un admin del grupo no puede borrar mensajes del dueño ni de otro admin';
+    end if;
+  end if;
+
+  update public.oye_messages set body = '', deleted_at = now()
+  where id = p_message;
+end;
+$$;
+
+-- ---------------- RPC: admins globales y cuentas ----------------
+
+-- Dar o cambiar permisos de admin. Solo el super o quien tenga
+-- grant_admin; quien no es super nunca crea, edita ni baja a un super,
+-- y solo puede dar permisos que él mismo tiene. Nadie se edita a sí
+-- mismo, así el super no se puede dejar fuera por accidente.
+create or replace function public.oye_set_admin(
+  p_user uuid, p_permissions text[], p_is_super boolean default false)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_me uuid;
+  v_permissions text[];
+  v_my_permissions text[];
+  v_existing public.oye_admins%rowtype;
+begin
+  v_me := public.oye_require_active_user();
+  if not public.oye_has_permission('grant_admin') then
+    raise exception 'No tienes permiso para dar permisos de admin';
+  end if;
+  if p_user = v_me then raise exception 'No puedes cambiar tus propios permisos'; end if;
+  if not exists (select 1 from auth.users where id = p_user) then
+    raise exception 'Ese usuario no existe';
+  end if;
+
+  -- Sin repetidos y en el orden de siempre.
+  select coalesce(
+           array_agg(s.k order by array_position(public.oye_all_permissions(), s.k)),
+           '{}'::text[])
+  into v_permissions
+  from (select distinct u.k from unnest(coalesce(p_permissions, '{}'::text[])) as u(k)) s;
+  if not v_permissions <@ public.oye_all_permissions() then
+    raise exception 'Hay un permiso que no existe';
+  end if;
+
+  select * into v_existing from public.oye_admins where user_id = p_user;
+
+  if not public.oye_is_super_admin() then
+    if coalesce(p_is_super, false) then
+      raise exception 'Solo el super admin puede crear otro super admin';
+    end if;
+    if v_existing.is_super then
+      raise exception 'El super admin está protegido';
+    end if;
+    select permissions into v_my_permissions
+    from public.oye_admins where user_id = v_me;
+    if not v_permissions <@ coalesce(v_my_permissions, '{}'::text[]) then
+      raise exception 'Solo puedes dar permisos que tú también tienes';
+    end if;
+  end if;
+
+  if coalesce(p_is_super, false) then
+    v_permissions := public.oye_all_permissions();
+  end if;
+
+  insert into public.oye_admins (user_id, is_super, permissions, granted_by)
+  values (p_user, coalesce(p_is_super, false), v_permissions, v_me)
+  on conflict (user_id) do update
+    set is_super = excluded.is_super,
+        permissions = excluded.permissions,
+        granted_by = excluded.granted_by,
+        updated_at = now();
+
+  -- Un super nuevo nace limpio: sin bloqueos ni silencios viejos que
+  -- después nadie le podría quitar.
+  if coalesce(p_is_super, false) then
+    delete from public.oye_user_restrictions where user_id = p_user;
+    delete from public.oye_group_bans where user_id = p_user;
+    update public.oye_members set admin_muted = false where user_id = p_user;
+  end if;
+end;
+$$;
+
+create or replace function public.oye_revoke_admin(p_user uuid)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_me uuid;
+begin
+  v_me := public.oye_require_active_user();
+  if not public.oye_has_permission('grant_admin') then
+    raise exception 'No tienes permiso para quitar permisos de admin';
+  end if;
+  if p_user = v_me then raise exception 'No puedes quitarte tus propios permisos'; end if;
+  if public.oye_user_is_super_admin(p_user) and not public.oye_is_super_admin() then
+    raise exception 'El super admin está protegido';
+  end if;
+  delete from public.oye_admins where user_id = p_user;
+end;
+$$;
+
+-- Bloqueo global: con ban o con manage_users (el permiso de cuentas).
+-- La cuenta bloqueada no escribe, no reacciona, no crea ni entra a
+-- grupos y no modera. Al super y a uno mismo, nunca.
+create or replace function public.oye_set_global_ban(p_user uuid, p_banned boolean)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_me uuid;
+begin
+  v_me := public.oye_require_active_user();
+  if p_banned is null then raise exception 'Falta decir si se bloquea o no'; end if;
+  if not public.oye_has_permission('ban')
+     and not public.oye_has_permission('manage_users') then
+    raise exception 'No tienes permiso para bloquear cuentas';
+  end if;
+  if p_user = v_me then raise exception 'No puedes bloquearte a ti mismo'; end if;
+  if public.oye_user_is_super_admin(p_user) then
+    raise exception 'El super admin está protegido';
+  end if;
+  if not exists (select 1 from auth.users where id = p_user) then
+    raise exception 'Ese usuario no existe';
+  end if;
+  insert into public.oye_user_restrictions (user_id, banned, updated_by)
+  values (p_user, p_banned, v_me)
+  on conflict (user_id) do update
+    set banned = excluded.banned,
+        updated_by = excluded.updated_by,
+        updated_at = now();
+end;
+$$;
+
+-- Silencio global: con mute o con manage_users. Puede leer, no escribir.
+create or replace function public.oye_set_global_mute(p_user uuid, p_muted boolean)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_me uuid;
+begin
+  v_me := public.oye_require_active_user();
+  if p_muted is null then raise exception 'Falta decir si se silencia o no'; end if;
+  if not public.oye_has_permission('mute')
+     and not public.oye_has_permission('manage_users') then
+    raise exception 'No tienes permiso para silenciar cuentas';
+  end if;
+  if p_user = v_me then raise exception 'No puedes silenciarte a ti mismo'; end if;
+  if public.oye_user_is_super_admin(p_user) then
+    raise exception 'El super admin está protegido';
+  end if;
+  if not exists (select 1 from auth.users where id = p_user) then
+    raise exception 'Ese usuario no existe';
+  end if;
+  insert into public.oye_user_restrictions (user_id, muted, updated_by)
+  values (p_user, p_muted, v_me)
+  on conflict (user_id) do update
+    set muted = excluded.muted,
+        updated_by = excluded.updated_by,
+        updated_at = now();
+end;
+$$;
+
+-- ---------------- Protección de conversaciones ----------------
+-- La política de update directo sigue para dueño/admin (compatibilidad),
+-- pero nadie cambia el tipo, la llave del chat 1 a 1 ni el creador, y un
+-- chat 1 a 1 jamás queda público ni cerrado. La app usa los RPC de arriba.
+
+create or replace function public.oye_protect_conversation()
+returns trigger
+language plpgsql set search_path = public
+as $$
+begin
+  new.id := old.id;
+  new.type := old.type;
+  new.direct_key := old.direct_key;
+  new.created_by := old.created_by;
+  new.created_at := old.created_at;
+  if current_user = 'authenticated' then
+    new.last_message_at := old.last_message_at;
+  end if;
+  if old.type = 'direct' then
+    new.visibility := 'private';
+    new.locked := false;
+  end if;
+  new.updated_at := now();
+  return new;
+end;
+$$;
+
+drop trigger if exists oye_conversations_protect on public.oye_conversations;
+create trigger oye_conversations_protect
+  before update on public.oye_conversations
+  for each row execute function public.oye_protect_conversation();
+
+-- ---------------- Seguridad (RLS) de administración ----------------
+
+alter table public.oye_admins            enable row level security;
+alter table public.oye_user_restrictions enable row level security;
+alter table public.oye_group_bans        enable row level security;
+
+-- Lectura por la API; los cambios solo entran por los RPC de arriba.
+revoke all on public.oye_admins, public.oye_user_restrictions,
+  public.oye_group_bans from public, anon, authenticated;
+grant select on public.oye_admins, public.oye_user_restrictions,
+  public.oye_group_bans to authenticated;
+grant all on public.oye_admins, public.oye_user_restrictions,
+  public.oye_group_bans to service_role;
+
+-- Quién es admin se ve (las insignias lo necesitan); escribir, solo RPC.
+drop policy if exists oye_admins_select on public.oye_admins;
+create policy oye_admins_select on public.oye_admins
+  for select to authenticated using (true);
+
+-- Restricciones: la mía, o todas si soy admin global.
+drop policy if exists oye_user_restrictions_select on public.oye_user_restrictions;
+create policy oye_user_restrictions_select on public.oye_user_restrictions
+  for select to authenticated
+  using (user_id = auth.uid() or public.oye_is_admin());
+
+-- Baneos de grupo: el mío, los de mis grupos, o con ban / manage_groups.
+drop policy if exists oye_group_bans_select on public.oye_group_bans;
+create policy oye_group_bans_select on public.oye_group_bans
+  for select to authenticated
+  using (user_id = auth.uid()
+         or public.oye_is_member(conversation_id)
+         or public.oye_has_permission('ban')
+         or public.oye_has_permission('manage_groups'));
+
+-- Conversaciones: miembros, grupos públicos (solo la ficha; los
+-- mensajes siguen siendo de miembros) y manage_groups en grupos.
+-- Los chats 1 a 1 de otros no los ve ni el super admin.
+drop policy if exists oye_conversations_select on public.oye_conversations;
+create policy oye_conversations_select on public.oye_conversations
+  for select to authenticated
+  using (public.oye_is_member(id)
+         or (type = 'group' and visibility = 'public')
+         or (type = 'group' and public.oye_has_permission('manage_groups')));
+
+drop policy if exists oye_conversations_update on public.oye_conversations;
+create policy oye_conversations_update on public.oye_conversations
+  for update to authenticated
+  using (public.oye_my_role(id) in ('owner','admin')
+         and not public.oye_im_globally_banned())
+  with check (public.oye_my_role(id) in ('owner','admin')
+              and not public.oye_im_globally_banned());
+
+drop policy if exists oye_conversations_delete on public.oye_conversations;
+create policy oye_conversations_delete on public.oye_conversations
+  for delete to authenticated
+  using (public.oye_my_role(id) = 'owner'
+         and not public.oye_im_globally_banned());
+
+-- Miembros: los de mis chats, o los de un grupo si tengo manage_groups.
+drop policy if exists oye_members_select on public.oye_members;
+create policy oye_members_select on public.oye_members
+  for select to authenticated
+  using (public.oye_is_member(conversation_id)
+         or public.oye_is_managed_group(conversation_id));
+
+-- Editar lo mío pide poder escribir en ese chat (un silenciado no edita
+-- para saltarse el silencio); borrar lo mío se puede siempre.
+drop policy if exists oye_messages_update on public.oye_messages;
+create policy oye_messages_update on public.oye_messages
+  for update to authenticated
+  using (sender_id = auth.uid())
+  with check (sender_id = auth.uid()
+              and (public.oye_can_send(conversation_id)
+                   or deleted_at is not null));
+
+-- Reaccionar pasa por oye_can_send, igual que escribir y adjuntar.
+drop policy if exists oye_reactions_insert on public.oye_reactions;
+create policy oye_reactions_insert on public.oye_reactions
+  for insert to authenticated
+  with check (user_id = auth.uid() and public.oye_can_react(message_id));
+
+-- Solo usuarios con sesión pueden llamar estas funciones.
+revoke execute on function public.oye_all_permissions() from public, anon;
+revoke execute on function public.oye_user_is_super_admin(uuid) from public, anon;
+revoke execute on function public.oye_is_super_admin() from public, anon;
+revoke execute on function public.oye_is_admin() from public, anon;
+revoke execute on function public.oye_has_permission(text) from public, anon;
+revoke execute on function public.oye_im_globally_banned() from public, anon;
+revoke execute on function public.oye_im_globally_muted() from public, anon;
+revoke execute on function public.oye_require_active_user() from public, anon;
+revoke execute on function public.oye_is_managed_group(uuid) from public, anon;
+revoke execute on function public.oye_can_send(uuid) from public, anon;
+revoke execute on function public.oye_can_react(uuid) from public, anon;
+revoke execute on function public.oye_prepare_group_moderation(uuid, text) from public, anon;
+revoke execute on function public.oye_moderation_target_role(uuid, uuid, text, boolean) from public, anon;
+revoke execute on function public.oye_create_direct_chat(uuid) from public, anon;
+revoke execute on function public.oye_create_group(text, uuid[], text) from public, anon;
+revoke execute on function public.oye_add_group_member(uuid, uuid) from public, anon;
+revoke execute on function public.oye_remove_group_member(uuid, uuid) from public, anon;
+revoke execute on function public.oye_ban_group_member(uuid, uuid, boolean) from public, anon;
+revoke execute on function public.oye_mute_group_member(uuid, uuid, boolean) from public, anon;
+revoke execute on function public.oye_set_group_role(uuid, uuid, text) from public, anon;
+revoke execute on function public.oye_public_groups() from public, anon;
+revoke execute on function public.oye_join_public_group(uuid) from public, anon;
+revoke execute on function public.oye_update_group_settings(uuid, text, text, text, boolean) from public, anon;
+revoke execute on function public.oye_delete_group(uuid) from public, anon;
+revoke execute on function public.oye_admin_delete_message(uuid) from public, anon;
+revoke execute on function public.oye_set_admin(uuid, text[], boolean) from public, anon;
+revoke execute on function public.oye_revoke_admin(uuid) from public, anon;
+revoke execute on function public.oye_set_global_ban(uuid, boolean) from public, anon;
+revoke execute on function public.oye_set_global_mute(uuid, boolean) from public, anon;
+revoke execute on function public.oye_protect_conversation() from public, anon;
+
+grant execute on function public.oye_all_permissions() to authenticated;
+grant execute on function public.oye_user_is_super_admin(uuid) to authenticated;
+grant execute on function public.oye_is_super_admin() to authenticated;
+grant execute on function public.oye_is_admin() to authenticated;
+grant execute on function public.oye_has_permission(text) to authenticated;
+grant execute on function public.oye_im_globally_banned() to authenticated;
+grant execute on function public.oye_im_globally_muted() to authenticated;
+grant execute on function public.oye_require_active_user() to authenticated;
+grant execute on function public.oye_is_managed_group(uuid) to authenticated;
+grant execute on function public.oye_can_send(uuid) to authenticated;
+grant execute on function public.oye_can_react(uuid) to authenticated;
+grant execute on function public.oye_prepare_group_moderation(uuid, text) to authenticated;
+grant execute on function public.oye_moderation_target_role(uuid, uuid, text, boolean) to authenticated;
+grant execute on function public.oye_create_direct_chat(uuid) to authenticated;
+grant execute on function public.oye_create_group(text, uuid[], text) to authenticated;
+grant execute on function public.oye_add_group_member(uuid, uuid) to authenticated;
+grant execute on function public.oye_remove_group_member(uuid, uuid) to authenticated;
+grant execute on function public.oye_ban_group_member(uuid, uuid, boolean) to authenticated;
+grant execute on function public.oye_mute_group_member(uuid, uuid, boolean) to authenticated;
+grant execute on function public.oye_set_group_role(uuid, uuid, text) to authenticated;
+grant execute on function public.oye_public_groups() to authenticated;
+grant execute on function public.oye_join_public_group(uuid) to authenticated;
+grant execute on function public.oye_update_group_settings(uuid, text, text, text, boolean) to authenticated;
+grant execute on function public.oye_delete_group(uuid) to authenticated;
+grant execute on function public.oye_admin_delete_message(uuid) to authenticated;
+grant execute on function public.oye_set_admin(uuid, text[], boolean) to authenticated;
+grant execute on function public.oye_revoke_admin(uuid) to authenticated;
+grant execute on function public.oye_set_global_ban(uuid, boolean) to authenticated;
+grant execute on function public.oye_set_global_mute(uuid, boolean) to authenticated;
+grant execute on function public.oye_protect_conversation() to authenticated;
+
+-- ---------------- Realtime de administración ----------------
+
+do $$
+declare
+  t text;
+begin
+  foreach t in array array['oye_admins','oye_user_restrictions','oye_group_bans']
+  loop
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t
+    ) then
+      execute format('alter publication supabase_realtime add table public.%I', t);
+    end if;
+  end loop;
+end;
+$$;
+
+-- ---------------- Primer super admin (ejemplo, comentado) ----------------
+-- Nadie nace admin. Cuando la cuenta dueña ya exista en Supabase Auth,
+-- quita los guiones, pon su correo y corre solo esto una vez. No crea
+-- cuentas ni usa contraseñas, y funciona aunque esa cuenta todavía no
+-- tenga perfil en OyeChat, porque oye_admins apunta a auth.users.
+--
+-- insert into public.oye_admins (user_id, is_super, permissions, granted_by)
+-- select id, true, public.oye_all_permissions(), null
+-- from auth.users
+-- where lower(email) = 'tu-correo@ejemplo.com'
+-- on conflict (user_id) do update
+--   set is_super = true,
+--       permissions = excluded.permissions,
+--       updated_at = now();
+
 -- Listo. Si ves "Success. No rows returned", quedó bien.
