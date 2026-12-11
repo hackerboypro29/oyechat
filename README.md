@@ -3,6 +3,10 @@
 App de chat original en **React + Vite + Supabase**, lista para publicar gratis en **GitHub Pages**.
 En español, modo oscuro por defecto (con modo claro), para PC y móvil.
 
+🎮 **Discord nuevo:** [discord.gg/Xqc4nq9kt7](https://discord.gg/Xqc4nq9kt7) — el servidor acaba de abrir y buscamos miembros activos que quieran pasar el rato, dar ideas y ayudarnos a hacerlo crecer. ¡Entra y sé de los primeros! 💜
+
+✉️ **Contacto:** [hackerboypro29@gmail.com](mailto:hackerboypro29@gmail.com)
+
 ## Lo que tiene
 
 - Cuentas con email y contraseña, perfil con foto, usuario y bio
