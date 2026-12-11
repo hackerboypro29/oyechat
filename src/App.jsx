@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase, isConfigured, authCallback, clearAuthCallbackUrl } from './supabaseClient'
 import CallManager from './CallManager'
+import { AdminPanel, UserName } from './AdminTools'
 
 const EMOJIS = ['😀','😂','😍','🥰','😎','🤔','😴','🙌','👍','👏','🔥','❤️','💯','🎉','😢','😡','🙏','👀','💪','🌙','☀️','🍕','⚽','🎵']
 const REACTIONS = ['❤️','😂','😮','😢','👍','🔥']
@@ -84,6 +85,12 @@ export default function App() {
   const [editName, setEditName] = useState('')
   const [editBio, setEditBio] = useState('')
   const [addMemberId, setAddMemberId] = useState('')
+  const [admins, setAdmins] = useState([])
+  const [restrictions, setRestrictions] = useState([])
+  const [groupBans, setGroupBans] = useState([])
+  const [publicGroups, setPublicGroups] = useState([])
+  const [adminLoaded, setAdminLoaded] = useState(false)
+  const [groupVisibility, setGroupVisibility] = useState('private')
 
   const bottomRef = useRef(null)
   const fileRef = useRef(null)
@@ -123,6 +130,13 @@ export default function App() {
     conv.type === 'group' ? (conv.title || 'Grupo') : (otherProfile(conv)?.display_name || 'Chat')
   const selected = conversations.find((c) => c.id === selectedId) || null
   const relationFor = (id) => relations.find((r) => r.other_id === id)
+  const adminsById = useMemo(() => Object.fromEntries(admins.map((a) => [a.user_id, a])), [admins])
+  const myAdmin = user ? adminsById[user.id] : null
+  const can = (perm) => Boolean(myAdmin?.is_super || myAdmin?.permissions?.includes(perm))
+  const myRestriction = restrictions.find((r) => r.user_id === user?.id)
+  const renderConvTitle = (conv) => conv.type === 'group'
+    ? (conv.title || 'Grupo')
+    : <UserName profile={otherProfile(conv)} adminsById={adminsById} fallback="Chat" />
 
   function fail(e) {
     setError(e?.message || String(e))
@@ -146,14 +160,22 @@ export default function App() {
 
   async function loadAll(meId = user?.id) {
     if (!meId) return
-    const [p, mine, rel] = await Promise.all([
+    const [p, mine, rel, adm, rst, bans, pubs] = await Promise.all([
       supabase.from('oye_profiles').select('*').order('display_name').limit(500),
       supabase.from('oye_members').select('*').eq('user_id', meId),
       supabase.from('oye_relations').select('*').eq('user_id', meId),
+      supabase.from('oye_admins').select('*'),
+      supabase.from('oye_user_restrictions').select('*'),
+      supabase.from('oye_group_bans').select('*'),
+      supabase.rpc('oye_public_groups'),
     ])
     if (p.error) return fail(p.error)
     setProfiles(p.data || [])
     setRelations(rel.data || [])
+    // Si la migración admin todavía no se corrió, el chat sigue vivo.
+    setAdmins(adm.data || []); setRestrictions(rst.data || [])
+    setGroupBans(bans.data || []); setPublicGroups(pubs.data || [])
+    setAdminLoaded(true)
     const ids = (mine.data || []).map((m) => m.conversation_id)
     if (!ids.length) { setConversations([]); setMembers([]); setRecent([]); return }
     const [c, mb, msg] = await Promise.all([
@@ -218,10 +240,8 @@ export default function App() {
       }, 250)
     }
     const channel = supabase.channel(`oye-db-${user.id}`)
-    for (const table of ['oye_messages', 'oye_conversations', 'oye_members', 'oye_reactions', 'oye_profiles']) {
+    for (const table of ['oye_messages', 'oye_conversations', 'oye_members', 'oye_reactions', 'oye_profiles', 'oye_admins', 'oye_user_restrictions', 'oye_group_bans']) {
       channel.on('postgres_changes', { event: '*', schema: 'public', table }, (payload) => {
-        // Evita un bucle con nuestro propio "leído"
-        if (table === 'oye_members' && payload.eventType === 'UPDATE' && payload.new?.user_id === user.id) return
         if (table === 'oye_messages' && payload.eventType === 'INSERT' && payload.new?.sender_id !== user.id) {
           const mine = membersRef.current.find((m) => m.conversation_id === payload.new.conversation_id && m.user_id === user.id)
           if (selectedRef.current === payload.new.conversation_id) {
@@ -257,7 +277,7 @@ export default function App() {
   // Buscar texto dentro de los mensajes
   useEffect(() => {
     const q = search.trim()
-    if (q.length < 2 || view === 'people' || view === 'settings') { setMsgResults([]); return }
+    if (q.length < 2 || view === 'people' || view === 'settings' || view === 'admin' || view === 'explore') { setMsgResults([]); return }
     const timer = setTimeout(async () => {
       const safe = q.replace(/[%_\\]/g, ' ')
       const { data } = await supabase.from('oye_messages').select('*')
@@ -287,10 +307,18 @@ export default function App() {
   async function createGroup() {
     if (!groupTitle.trim()) return fail(new Error('Ponle un nombre al grupo'))
     const { data, error: e } = await supabase.rpc('oye_create_group',
-      { p_title: groupTitle.trim(), p_member_ids: groupSel })
+      { p_title: groupTitle.trim(), p_member_ids: groupSel, p_visibility: groupVisibility })
     if (e) return fail(e)
-    setShowGroup(false); setGroupTitle(''); setGroupSel([])
+    setShowGroup(false); setGroupTitle(''); setGroupSel([]); setGroupVisibility('private')
     await loadAll(); setView('chats'); openConversation(data)
+  }
+
+  async function adminRpc(name, args) {
+    const { data, error: e } = await supabase.rpc(name, args)
+    if (e) { fail(e); return null }
+    await loadAll()
+    if (selectedRef.current) loadMessages(selectedRef.current)
+    return data ?? true
   }
 
   async function sendText(ev) {
@@ -368,6 +396,10 @@ export default function App() {
 
   async function deleteMessage(message) {
     if (!confirm('¿Borrar este mensaje para todos?')) return
+    if (message.sender_id !== user.id) {
+      await adminRpc('oye_admin_delete_message', { p_message: message.id })
+      return
+    }
     const { error: e } = await supabase.from('oye_messages')
       .update({ body: '', deleted_at: new Date().toISOString() }).eq('id', message.id)
     if (e) return fail(e)
@@ -467,10 +499,31 @@ export default function App() {
     <ProfileSetup user={user} onDone={(p) => { setProfile(p); setEditName(p.display_name); setEditBio(p.bio || '') }} />
   )
 
+  if (adminLoaded && myRestriction?.banned) return (
+    <div className="center-screen">
+      <main className="card banned-card">
+        <div className="banned-mark">🚫</div>
+        <h1>Cuenta baneada</h1>
+        <p className="muted">Un admin baneó esta cuenta de OyeChat. No puedes enviar mensajes ni entrar a los chats.</p>
+        {myRestriction.reason && <p className="notice">{myRestriction.reason}</p>}
+        <button className="primary" onClick={() => supabase.auth.signOut()}>Cerrar sesión</button>
+      </main>
+    </div>
+  )
+
   const selectedOther = selected ? otherProfile(selected) : null
   const selectedMine = selected ? myMember(selected.id) : null
   const iBlocked = selectedOther ? relationFor(selectedOther.id)?.blocked : false
   const typingNames = Object.keys(typing).map((id) => profileById[id]?.display_name).filter(Boolean)
+  const groupRole = selectedMine?.role
+  const canModerate = (perm) => ['owner', 'admin'].includes(groupRole) || can(perm)
+  const cantSendReason = myRestriction?.muted
+    ? '🔇 Un admin te silenció en todo OyeChat.'
+    : selectedMine?.admin_muted
+      ? '🔇 Estás silenciado en este grupo.'
+      : selected?.type === 'group' && selected.locked && !['owner', 'admin'].includes(groupRole) && !can('manage_groups')
+        ? '🔐 Grupo bloqueado: solo admins pueden escribir.'
+        : ''
 
   return (
     <div className={`shell ${mobileChat ? 'mobile-chat' : ''} ${showDetails ? 'with-details' : ''}`}>
@@ -480,7 +533,9 @@ export default function App() {
         <div className="logo">O</div>
         <button className={view === 'chats' ? 'on' : ''} title="Chats" onClick={() => { setView('chats'); setMobileChat(false) }}>💬</button>
         <button className={view === 'people' ? 'on' : ''} title="Personas" onClick={() => { setView('people'); setMobileChat(false) }}>👥</button>
+        <button className={view === 'explore' ? 'on' : ''} title="Grupos públicos" onClick={() => { setView('explore'); setMobileChat(false) }}>🌐</button>
         <button className={view === 'archived' ? 'on' : ''} title="Archivados" onClick={() => { setView('archived'); setMobileChat(false) }}>🗄️</button>
+        {myAdmin && <button className={`rail-crown ${view === 'admin' ? 'on' : ''}`} title="Panel admin" onClick={() => { setView('admin'); setMobileChat(false) }}>👑</button>}
         <button className={view === 'settings' ? 'on' : ''} title="Ajustes" onClick={() => { setView('settings'); setMobileChat(false) }}>⚙️</button>
         <span className="rail-spacer" />
         <button title={theme === 'dark' ? 'Modo claro' : 'Modo oscuro'}
@@ -492,8 +547,8 @@ export default function App() {
 
       <aside className="pane-list">
         <header className="list-head">
-          <h1>{view === 'people' ? 'Personas' : view === 'archived' ? 'Archivados' : view === 'settings' ? 'Ajustes' : 'OyeChat'}</h1>
-          {view !== 'settings' && <button className="primary small" onClick={() => setShowGroup(true)}>+ Grupo</button>}
+          <h1>{view === 'people' ? 'Personas' : view === 'explore' ? 'Grupos públicos' : view === 'admin' ? 'Panel admin' : view === 'archived' ? 'Archivados' : view === 'settings' ? 'Ajustes' : 'OyeChat'}</h1>
+          {!['settings', 'admin'].includes(view) && <button className="primary small" onClick={() => setShowGroup(true)}>+ Grupo</button>}
         </header>
 
         {view !== 'settings' && (
@@ -506,7 +561,7 @@ export default function App() {
             {recentPeople.map(({ conv, person }) => (
               <button key={person.id} onClick={() => openConversation(conv.id)}>
                 <Avatar profile={person} size={52} />
-                <span>{person.display_name.split(' ')[0]}</span>
+                <span><UserName profile={person} adminsById={adminsById} text={person.display_name.split(' ')[0]} /></span>
               </button>
             ))}
           </div>
@@ -532,7 +587,7 @@ export default function App() {
                     <Avatar profile={otherProfile(conv)} title={convTitle(conv)} size={48} />
                     <span className="conv-main">
                       <span className="conv-top">
-                        <b>{mine?.pinned ? '📌 ' : ''}{convTitle(conv)}</b>
+                        <b>{mine?.pinned ? '📌 ' : ''}{renderConvTitle(conv)}</b>
                         <small>{fmtTime(conv.last_message_at)}</small>
                       </span>
                       <span className="conv-bottom">
@@ -554,7 +609,7 @@ export default function App() {
                       <button key={m.id} className="conv" onClick={() => { setView('chats'); openConversation(conv.id) }}>
                         <Avatar profile={profileById[m.sender_id]} size={40} />
                         <span className="conv-main">
-                          <b>{convTitle(conv)}</b>
+                          <b>{renderConvTitle(conv)}</b>
                           <small>{profileById[m.sender_id]?.display_name}: {m.body}</small>
                         </span>
                       </button>
@@ -574,7 +629,7 @@ export default function App() {
                   <div key={p.id} className="person">
                     <Avatar profile={p} size={48} />
                     <span className="conv-main">
-                      <b>{rel?.favorite ? '⭐ ' : ''}{p.display_name}</b>
+                      <b>{rel?.favorite ? '⭐ ' : ''}<UserName profile={p} adminsById={adminsById} /></b>
                       <small>@{p.username}{isOnline(p) ? ' · en línea' : ''}{p.bio ? ` · ${p.bio}` : ''}</small>
                     </span>
                     <button title="Favorito" onClick={() => setRelation(p.id, { favorite: !rel?.favorite })}>⭐</button>
@@ -587,11 +642,40 @@ export default function App() {
             </>
           )}
 
+          {view === 'explore' && (
+            <>
+              {!publicGroups.filter((g) => !q || g.title.toLowerCase().includes(q)).length
+                && <div className="empty"><p>No hay grupos públicos todavía. Crea uno con + Grupo y elige Público.</p></div>}
+              {publicGroups.filter((g) => !q || g.title.toLowerCase().includes(q)).map((g) => (
+                <div key={g.id} className="person">
+                  <Avatar title={g.title} size={48} />
+                  <span className="conv-main">
+                    <b>🌐 {g.title}{g.locked ? ' 🔐' : ''}</b>
+                    <small>{g.member_count} miembros{g.description ? ` · ${g.description}` : ''}</small>
+                  </span>
+                  {g.banned ? <small className="danger-text">🚫 Baneado</small>
+                    : g.joined ? <button className="ghost small" onClick={() => { setView('chats'); openConversation(g.id) }}>Abrir</button>
+                    : <button className="primary small" onClick={async () => {
+                        const id = await adminRpc('oye_join_public_group', { p_conversation: g.id })
+                        if (id) { setView('chats'); openConversation(id) }
+                      }}>Unirme</button>}
+                </div>
+              ))}
+              <p className="muted small-text pad">🔒 Los grupos privados no salen aquí: solo se entra por invitación.</p>
+            </>
+          )}
+
+          {view === 'admin' && myAdmin && (
+            <AdminPanel user={user} profiles={profiles} admins={admins} adminsById={adminsById}
+              restrictions={restrictions} myAdmin={myAdmin} can={can} query={search}
+              fail={fail} onChanged={() => loadAll()} />
+          )}
+
           {view === 'settings' && (
             <div className="settings">
               <div className="settings-me">
                 <Avatar profile={profile} size={72} />
-                <b>{profile.display_name}</b><small>@{profile.username}</small>
+                <b><UserName profile={profile} adminsById={adminsById} /></b><small>@{profile.username}{myAdmin?.is_super ? ' · SUPER ADMIN' : myAdmin ? ' · admin' : ''}</small>
                 <label className="ghost small file-label">
                   Cambiar foto
                   <input type="file" accept="image/*" hidden onChange={async (e) => {
@@ -627,14 +711,14 @@ export default function App() {
                 const next = !notificationsOn
                 setNotificationsOn(next); localStorage.setItem('oye-notif', next ? '1' : '0')
               }}>{notificationsOn ? '🔔 Notificaciones del navegador: sí' : '🔕 Notificaciones del navegador: no'}</button>
-              <p className="muted small-text">Los avisos llegan mientras la página está abierta en una pestaña. No hay llamadas ni notificaciones push con la página cerrada.</p>
+              <p className="muted small-text">Los avisos llegan mientras la página está abierta en una pestaña. No hay notificaciones push ni llamadas con la página cerrada.</p>
 
               <h3 className="section">Bloqueados</h3>
               {relations.filter((r) => r.blocked).length === 0 && <p className="muted">Nadie bloqueado.</p>}
               {relations.filter((r) => r.blocked).map((r) => (
                 <div key={r.other_id} className="person">
                   <Avatar profile={profileById[r.other_id]} size={36} />
-                  <span className="conv-main"><b>{profileById[r.other_id]?.display_name || 'Usuario'}</b></span>
+                  <span className="conv-main"><b><UserName profile={profileById[r.other_id]} adminsById={adminsById} /></b></span>
                   <button className="ghost small" onClick={() => setRelation(r.other_id, { blocked: false })}>Desbloquear</button>
                 </div>
               ))}
@@ -657,12 +741,12 @@ export default function App() {
               <button className="back" onClick={() => setMobileChat(false)}>‹</button>
               <Avatar profile={selectedOther} title={convTitle(selected)} size={44} />
               <span className="conv-main">
-                <b>{convTitle(selected)}</b>
+                <b>{renderConvTitle(selected)}</b>
                 <small>
                   {typingNames.length
                     ? `${typingNames.join(', ')} está escribiendo…`
                     : selected.type === 'group'
-                      ? `${convMembers(selected.id).length} miembros`
+                      ? `${convMembers(selected.id).length} miembros · ${selected.visibility === 'public' ? '🌐 público' : '🔒 privado'}${selected.locked ? ' · 🔐 bloqueado' : ''}`
                       : isOnline(selectedOther) ? 'en línea' : selectedOther ? `última vez ${fmtTime(selectedOther.last_seen)}` : ''}
                 </small>
               </span>
@@ -691,11 +775,11 @@ export default function App() {
                   <div key={m.id} className={`msg-row ${mine ? 'mine' : ''}`}>
                     {!mine && <Avatar profile={sender} size={30} />}
                     <div className="bubble-wrap">
-                      {!mine && selected.type === 'group' && <small className="sender-name">{sender?.display_name}</small>}
+                      {selected.type === 'group' && <small className="sender-name"><UserName profile={sender} adminsById={adminsById} /></small>}
                       <div className={`bubble ${m.deleted_at ? 'deleted' : ''}`}>
                         {replied && (
                           <div className="quote">
-                            <b>{profileById[replied.sender_id]?.display_name}</b>
+                            <b><UserName profile={profileById[replied.sender_id]} adminsById={adminsById} /></b>
                             <span>{replied.deleted_at ? 'Mensaje borrado' : replied.body || 'Adjunto'}</span>
                           </div>
                         )}
@@ -717,7 +801,7 @@ export default function App() {
                           <button title="Reaccionar" onClick={() => setReactFor(reactFor === m.id ? null : m.id)}>😀</button>
                           <button title="Responder" onClick={() => { setReplyTo(m); setEditing(null) }}>↩️</button>
                           {mine && m.body && <button title="Editar" onClick={() => { setEditing(m); setDraft(m.body); setReplyTo(null) }}>✏️</button>}
-                          {mine && <button title="Borrar" onClick={() => deleteMessage(m)}>🗑️</button>}
+                          {(mine || (selected.type === 'group' && (can('delete_messages') || ['owner', 'admin'].includes(groupRole)))) && <button title="Borrar" onClick={() => deleteMessage(m)}>🗑️</button>}
                         </div>
                       )}
                       {reactFor === m.id && (
@@ -748,6 +832,8 @@ export default function App() {
                 <span>Bloqueaste a esta persona.</span>
                 <button className="ghost small" onClick={() => setRelation(selectedOther.id, { blocked: false })}>Desbloquear</button>
               </div>
+            ) : cantSendReason ? (
+              <div className="composer-note blocked"><span>{cantSendReason}</span></div>
             ) : (
               <form className="composer" onSubmit={sendText}>
                 <button type="button" title="Emojis" onClick={() => setShowEmoji(!showEmoji)}>😀</button>
@@ -770,7 +856,7 @@ export default function App() {
           <button className="close-x" onClick={() => setShowDetails(false)}>✕</button>
           <div className="settings-me">
             <Avatar profile={selectedOther} title={convTitle(selected)} size={76} />
-            <b>{convTitle(selected)}</b>
+            <b>{renderConvTitle(selected)}</b>
             <small>{selected.type === 'group' ? selected.description || 'Grupo' : `@${selectedOther?.username || ''}`}</small>
             {selectedOther?.bio && <p className="muted">{selectedOther.bio}</p>}
           </div>
@@ -794,44 +880,106 @@ export default function App() {
 
           {selected.type === 'group' && (
             <>
-              <h3 className="section">Miembros ({convMembers(selected.id).length})</h3>
-              {convMembers(selected.id).map((m) => (
-                <div key={m.user_id} className="person">
-                  <Avatar profile={profileById[m.user_id]} size={36} />
-                  <span className="conv-main">
-                    <b>{profileById[m.user_id]?.display_name || 'Usuario'}</b>
-                    <small>{m.role === 'owner' ? 'dueño' : m.role === 'admin' ? 'admin' : 'miembro'}</small>
-                  </span>
-                  {['owner', 'admin'].includes(selectedMine?.role) && m.user_id !== user.id && m.role !== 'owner' && (
-                    <button className="ghost small" onClick={async () => {
-                      const { error: e } = await supabase.rpc('oye_remove_group_member',
-                        { p_conversation: selected.id, p_user: m.user_id })
-                      if (e) return fail(e); loadAll()
-                    }}>Sacar</button>
-                  )}
-                </div>
-              ))}
-              {['owner', 'admin'].includes(selectedMine?.role) && (
-                <div className="add-member">
-                  <select value={addMemberId} onChange={(e) => setAddMemberId(e.target.value)}>
-                    <option value="">Añadir persona…</option>
-                    {profiles.filter((p) => !convMembers(selected.id).some((m) => m.user_id === p.id))
-                      .map((p) => <option key={p.id} value={p.id}>{p.display_name} (@{p.username})</option>)}
-                  </select>
-                  <button className="primary small" disabled={!addMemberId} onClick={async () => {
-                    const { error: e } = await supabase.rpc('oye_add_group_member',
-                      { p_conversation: selected.id, p_user: addMemberId })
-                    if (e) return fail(e); setAddMemberId(''); loadAll()
-                  }}>Añadir</button>
+              <div className="group-badges">
+                <span>{selected.visibility === 'public' ? '🌐 Público' : '🔒 Privado · solo invitación'}</span>
+                {selected.locked && <span>🔐 Bloqueado</span>}
+              </div>
+              {(canModerate('manage_groups')) && (
+                <div className="detail-actions">
                   <button className="ghost" onClick={async () => {
                     const title = prompt('Nombre del grupo', selected.title)
                     if (!title?.trim()) return
                     const description = prompt('Descripción', selected.description || '') ?? selected.description
-                    const { error: e } = await supabase.from('oye_conversations')
-                      .update({ title: title.trim(), description }).eq('id', selected.id)
-                    if (e) return fail(e); loadAll()
+                    adminRpc('oye_update_group_settings', { p_conversation: selected.id, p_title: title.trim(),
+                      p_description: description || '', p_visibility: selected.visibility || 'private', p_locked: Boolean(selected.locked) })
                   }}>✏️ Editar grupo</button>
+                  <button className="ghost" onClick={() => adminRpc('oye_update_group_settings', {
+                    p_conversation: selected.id, p_title: selected.title, p_description: selected.description || '',
+                    p_visibility: selected.visibility === 'public' ? 'private' : 'public', p_locked: Boolean(selected.locked) })}>
+                    {selected.visibility === 'public' ? '🔒 Hacer privado' : '🌐 Hacer público'}</button>
+                  <button className="ghost" onClick={() => adminRpc('oye_update_group_settings', {
+                    p_conversation: selected.id, p_title: selected.title, p_description: selected.description || '',
+                    p_visibility: selected.visibility || 'private', p_locked: !selected.locked })}>
+                    {selected.locked ? '🔓 Desbloquear chat' : '🔐 Bloquear chat (solo admins)'}</button>
                 </div>
+              )}
+              <h3 className="section">Miembros ({convMembers(selected.id).length})</h3>
+              {convMembers(selected.id).map((m) => {
+                const person = profileById[m.user_id]
+                const targetSuper = adminsById[m.user_id]?.is_super
+                const showTools = m.user_id !== user.id && !targetSuper
+                  && (canModerate('kick') || canModerate('mute') || canModerate('ban') || groupRole === 'owner' || can('manage_groups'))
+                return (
+                <div key={m.user_id} className="admin-card">
+                  <div className="person">
+                    <Avatar profile={person} size={36} />
+                    <span className="conv-main">
+                      <b><UserName profile={person} adminsById={adminsById} /></b>
+                      <small>{m.role === 'owner' ? 'dueño' : m.role === 'admin' ? 'admin del grupo' : 'miembro'}{m.admin_muted ? ' · 🔇 silenciado' : ''}</small>
+                    </span>
+                  </div>
+                  {showTools && (
+                    <div className="admin-actions">
+                      {(groupRole === 'owner' || can('manage_groups')) && m.role !== 'owner' && (
+                        <button className="ghost small" onClick={() => adminRpc('oye_set_group_role',
+                          { p_conversation: selected.id, p_user: m.user_id, p_role: m.role === 'admin' ? 'member' : 'admin' })}>
+                          {m.role === 'admin' ? 'Quitar admin' : '⭐ Admin'}</button>
+                      )}
+                      {canModerate('mute') && (m.role !== 'owner' || myAdmin?.is_super) && (
+                        <button className="ghost small" onClick={() => adminRpc('oye_mute_group_member',
+                          { p_conversation: selected.id, p_user: m.user_id, p_muted: !m.admin_muted })}>
+                          {m.admin_muted ? '🔊 Activar' : '🔇 Silenciar'}</button>
+                      )}
+                      {canModerate('kick') && m.role !== 'owner' && (
+                        <button className="ghost small" onClick={() => {
+                          if (confirm(`¿Sacar a ${person?.display_name} del grupo?`))
+                            adminRpc('oye_remove_group_member', { p_conversation: selected.id, p_user: m.user_id })
+                        }}>Sacar</button>
+                      )}
+                      {canModerate('ban') && m.role !== 'owner' && (
+                        <button className="ghost small danger-text" onClick={() => {
+                          if (confirm(`¿Banear a ${person?.display_name} de este grupo? No podrá volver.`))
+                            adminRpc('oye_ban_group_member', { p_conversation: selected.id, p_user: m.user_id, p_banned: true })
+                        }}>🚫 Banear</button>
+                      )}
+                    </div>
+                  )}
+                </div>
+                )
+              })}
+              {groupBans.filter((b) => b.conversation_id === selected.id).length > 0 && canModerate('ban') && (
+                <>
+                  <h3 className="section">Baneados del grupo</h3>
+                  {groupBans.filter((b) => b.conversation_id === selected.id).map((b) => (
+                    <div key={b.user_id} className="person">
+                      <Avatar profile={profileById[b.user_id]} size={36} />
+                      <span className="conv-main"><b><UserName profile={profileById[b.user_id]} adminsById={adminsById} /></b><small>🚫 baneado</small></span>
+                      <button className="ghost small" onClick={() => adminRpc('oye_ban_group_member',
+                        { p_conversation: selected.id, p_user: b.user_id, p_banned: false })}>Desbanear</button>
+                    </div>
+                  ))}
+                </>
+              )}
+              {canModerate('manage_groups') && (
+                <div className="add-member">
+                  <select value={addMemberId} onChange={(e) => setAddMemberId(e.target.value)}>
+                    <option value="">Invitar persona…</option>
+                    {profiles.filter((x) => !convMembers(selected.id).some((m) => m.user_id === x.id)
+                      && !groupBans.some((b) => b.conversation_id === selected.id && b.user_id === x.id))
+                      .map((x) => <option key={x.id} value={x.id}>{x.display_name} (@{x.username})</option>)}
+                  </select>
+                  <button className="primary small" disabled={!addMemberId} onClick={async () => {
+                    if (await adminRpc('oye_add_group_member', { p_conversation: selected.id, p_user: addMemberId })) setAddMemberId('')
+                  }}>Invitar</button>
+                </div>
+              )}
+              {(groupRole === 'owner' || can('manage_groups')) && (
+                <button className="danger" onClick={async () => {
+                  if (!confirm(`¿Borrar el grupo “${selected.title}” para siempre?`)) return
+                  if (await adminRpc('oye_delete_group', { p_conversation: selected.id })) {
+                    setSelectedId(null); setShowDetails(false); setMobileChat(false)
+                  }
+                }}>🗑️ Borrar grupo</button>
               )}
               <button className="danger" onClick={async () => {
                 if (!confirm('¿Salir de este grupo?')) return
@@ -850,13 +998,21 @@ export default function App() {
             <h2>Grupo nuevo</h2>
             <input placeholder="Nombre del grupo" value={groupTitle} maxLength={80}
               onChange={(e) => setGroupTitle(e.target.value)} autoFocus />
+            <div className="visibility-picker">
+              <button type="button" className={groupVisibility === 'private' ? 'on' : ''} onClick={() => setGroupVisibility('private')}>
+                <b>🔒 Privado</b><small>Solo invitación. No sale en la lista pública.</small>
+              </button>
+              <button type="button" className={groupVisibility === 'public' ? 'on' : ''} onClick={() => setGroupVisibility('public')}>
+                <b>🌐 Público</b><small>Cualquiera lo encuentra y se puede unir.</small>
+              </button>
+            </div>
             <div className="pick-list">
               {profiles.filter((p) => p.id !== user.id && !relationFor(p.id)?.blocked).map((p) => (
                 <label key={p.id} className="person">
                   <input type="checkbox" checked={groupSel.includes(p.id)}
                     onChange={(e) => setGroupSel(e.target.checked ? [...groupSel, p.id] : groupSel.filter((x) => x !== p.id))} />
                   <Avatar profile={p} size={36} />
-                  <span className="conv-main"><b>{p.display_name}</b><small>@{p.username}</small></span>
+                  <span className="conv-main"><b><UserName profile={p} adminsById={adminsById} /></b><small>@{p.username}</small></span>
                 </label>
               ))}
               {profiles.length <= 1 && <p className="muted">Todavía no hay otras cuentas. Puedes crear el grupo y añadir gente después.</p>}
@@ -875,6 +1031,7 @@ export default function App() {
         profile={profile}
         profiles={profiles}
         blockedIds={relations.filter((r) => r.blocked).map((r) => r.other_id)}
+        adminsById={adminsById}
       />
     </div>
   )

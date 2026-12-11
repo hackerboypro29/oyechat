@@ -3,6 +3,7 @@ import {
 } from 'react'
 import { supabase } from './supabaseClient'
 import { formatCallTime, mediaConstraints, signalAction } from './callUtils'
+import { UserName } from './AdminTools'
 
 const RING_MS = 45000
 const ICE_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }]
@@ -43,7 +44,7 @@ function mediaErrorText(error, kind) {
 // peer to peer. Each user listens on oye-calls-<their id> for as long as
 // OyeChat is open, so an incoming call can ring from any screen.
 const CallManager = forwardRef(function CallManager(
-  { user, profile, profiles, blockedIds }, ref,
+  { user, profile, profiles, blockedIds, adminsById }, ref,
 ) {
   const [ui, setUi] = useState(null)
   const [notice, setNotice] = useState('')
@@ -518,13 +519,13 @@ const CallManager = forwardRef(function CallManager(
       {!showRemoteVideo && (
         <div className="call-person">
           <CallAvatar profile={ui.other} />
-          <h2>{name}</h2>
+          <h2><UserName profile={ui.other} adminsById={adminsById} /></h2>
           <p>{status}</p>
         </div>
       )}
       {showRemoteVideo && (
         <div className="call-video-head">
-          <b>{name}</b>
+          <b><UserName profile={ui.other} adminsById={adminsById} /></b>
           <span>{status}</span>
         </div>
       )}
