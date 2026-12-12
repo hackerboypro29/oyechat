@@ -12,6 +12,7 @@ export const EMAIL = 'hackerboypro29@gmail.com'
 
 export const SUGGESTED = [
   '¿Qué es OyeChat?',
+  '🌆 ¿Qué es La Esquina?',
   '¿Cómo hago una llamada?',
   'Grupos públicos y privados',
   '🎮 El Discord',
@@ -30,7 +31,7 @@ export const BUILT_IN = [
     id: 'que-es',
     topic: 'Qué es OyeChat',
     keywords: ['que es oyechat', 'what is oyechat', 'para que sirve', 'de que trata', 'esta pagina', 'this website', 'this site', 'funciones', 'features', 'que tiene', 'que puedo hacer'],
-    answer: 'OyeChat es un chat en español, gratis y en el navegador, sin instalar nada 💬 Tiene chats 1 a 1 y grupos en tiempo real, llamadas de audio y video, fotos, archivos, notas de voz, reacciones, admins con corona 👑 y modo oscuro o claro. Y es open source: cualquiera puede ver y usar su código.',
+    answer: 'OyeChat es un chat en español, gratis y en el navegador, sin instalar nada 💬 Arriba tiene 🌆 La Esquina para publicar oyes y 🎤 Mi Tarima, tu perfil, y además chats 1 a 1 y grupos en tiempo real, llamadas de audio y video, fotos, archivos, notas de voz, reacciones, admins con corona 👑 y modo oscuro o claro. Y es open source: cualquiera puede ver y usar su código.',
   },
   {
     id: 'gratis',
@@ -155,14 +156,14 @@ export const BUILT_IN = [
   {
     id: 'perfil',
     topic: 'Perfil y ajustes',
-    keywords: ['perfil', 'profile', 'foto de perfil', 'avatar', 'bio', 'nombre', 'ajustes', 'settings', 'usuario', 'username'],
-    answer: 'Toca ⚙️ Ajustes y ahí cambias tu foto, tu nombre y tu bio, y prendes o apagas los avisos del navegador. Tu @usuario es el que elegiste al crear el perfil.',
+    keywords: ['perfil', 'profile', 'mi tarima', 'tarima', 'portada', 'banner', 'foto de perfil', 'avatar', 'bio', 'seguidores', 'followers', 'seguir a alguien', 'ajustes', 'settings', 'usuario', 'username'],
+    answer: 'Tu perfil es 🎤 Mi Tarima, el primer botón de la izquierda: portada, foto, bio, dónde estás, tu web, tus oyes, respuestas, fotos, me gusta y guardados, con seguidores y siguiendo. En “Editar mi tarima” lo cambias todo, y desde ahí mismo publicas y creas tus hashtags. ⚙️ Ajustes se queda para el tema, los avisos del navegador y los bloqueados. Tu @usuario es el que elegiste al crear el perfil.',
   },
   {
     id: 'avisos',
     topic: 'Notificaciones',
     keywords: ['notificacion', 'notificaciones', 'notification', 'push', 'avisos', 'alertas', 'pagina cerrada', 'closed'],
-    answer: 'Los avisos del navegador llegan mientras OyeChat está abierto en una pestaña; se prenden en ⚙️ Ajustes 🔔 Con honestidad: todavía no hay notificaciones push ni llamadas que suenen con la página cerrada.',
+    answer: 'Hay dos clases, boss 🔔 Los Avisos de La Esquina viven en la campana de la izquierda, con su bolita: menciones, respuestas, citas, ecos, me gusta y gente nueva que te sigue. Los avisos del navegador para mensajes llegan mientras OyeChat está abierto en una pestaña y se prenden en ⚙️ Ajustes. Con honestidad: todavía no hay notificaciones push ni llamadas que suenen con la página cerrada.',
   },
   {
     id: 'organizar',
@@ -175,6 +176,18 @@ export const BUILT_IN = [
     topic: 'Quién es Pupa',
     keywords: ['quien eres', 'eres una ia', 'eres ia', 'inteligencia artificial', 'are you ai', 'muse', 'robot', 'bot', 'asistente', 'de verdad'],
     answer: 'Soy Pupa, el asistente de OyeChat 👮 Y de frente: no soy una inteligencia artificial ni el Muse de verdad. Respondo con lo que me enseñaron de esta página, y los admins me pueden enseñar respuestas nuevas. Si no sé algo, te lo digo y te mando al Discord.',
+  },
+  {
+    id: 'esquina',
+    topic: 'La Esquina y los oyes',
+    keywords: ['la esquina', 'esquina', 'publicar', 'publicacion', 'post', 'posts', 'oye', 'oyes', 'feed', 'para ti', 'tendencias', 'explorar oyes', 'encuesta', 'encuestas', 'poll', 'eco', 'ecos', 'repost', 'citar', 'guardados', 'mencionar', 'mencion'],
+    answer: '🌆 La Esquina es donde OyeChat publica, mi hermano: tus mensajes públicos se llaman oyes, de hasta 1000 caracteres, con foto, encuesta de 2 a 4 opciones, emojis, @menciones y #temas. Puedes responder en hilo, hacer eco 🔁, citar, dar me gusta, guardar 🔖, compartir el enlace, fijar un oye en tu tarima y reportar lo feo. Tiene Para ti, Siguiendo, Explorar y Tendencias, sin anuncios ni algoritmo secreto: lo reciente, la conversación y tu gente. Los chats siguen a un toque en 💬',
+  },
+  {
+    id: 'hashtags',
+    topic: 'Crear hashtags',
+    keywords: ['hashtag', 'hashtags', 'crear hashtag', 'crear un tema', 'mi tema', 'tema nuevo', 'seguir un tema', 'etiqueta'],
+    answer: '🏷️ Puedes crear tu propio hashtag, con su descripción, desde 🌆 La Esquina o desde 🎤 Mi Tarima, y también mientras escribes si el tema no existe. Los acentos valen: #Música es #Música. Cada tema tiene su página, se puede seguir, y lo que publiquen en él sale en tu Siguiendo.',
   },
   {
     id: 'tecnologia',
@@ -292,7 +305,7 @@ export function answerQuestion(query, taught = []) {
     source: 'fallback',
     answer:
       'Oye… esa no me la enseñaron todavía, mi hermano 🤔 No te voy a inventar una respuesta.\n' +
-      'Sí sé de: cuentas y contraseña, chats, grupos públicos y privados, llamadas, fotos y notas de voz, ' +
+      'Sí sé de: cuentas y contraseña, La Esquina y Mi Tarima, hashtags, chats, grupos públicos y privados, llamadas, fotos y notas de voz, ' +
       'admins y la corona, privacidad, el Discord, y bajar el código open source.\n' +
       `Para lo demás, pregunta en el Discord ${DISCORD} o escribe a ${EMAIL}`,
   }

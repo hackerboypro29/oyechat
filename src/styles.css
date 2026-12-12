@@ -780,3 +780,403 @@ small { color: var(--muted); }
   .stat-card b { font-size: 22px; }
 }
 @media (prefers-reduced-motion: reduce) { .stats-split-new { transition: none; } }
+
+/* 🌆 La Esquina, 🎤 Mi Tarima y 🔔 Avisos
+   Diseño propio de OyeChat: tarjetas redondeadas con luz morada y verde
+   sobre el fondo de la casa, no una copia de ninguna otra red. */
+.shell.social-shell { grid-template-columns: 72px 1fr; }
+.shell.social-shell .pane-list,
+.shell.social-shell .pane-chat,
+.shell.social-shell .pane-details { display: none !important; }
+.rail { overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
+.rail::-webkit-scrollbar { display: none; }
+.rail > button, .rail .logo { flex: none; }
+.rail-divider { flex: none; width: 30px; height: 1px; margin: 3px 0; background: var(--line); }
+.rail-avisos { position: relative; }
+.rail-badge {
+  position: absolute; top: 2px; right: 0; font-style: normal; z-index: 1;
+  background: linear-gradient(135deg, var(--accent2), #35e0bd); color: #04241d;
+  font-weight: 900; font-size: 10.5px; min-width: 19px; height: 19px; padding: 0 5px;
+  border-radius: 999px; display: grid; place-items: center;
+  box-shadow: 0 4px 12px rgba(31,200,169,.45);
+}
+
+.pane-social {
+  min-width: 0; min-height: 0; display: flex; flex-direction: column;
+  background:
+    radial-gradient(820px 420px at 8% 0%, rgba(124,92,255,.16), transparent 58%),
+    radial-gradient(820px 460px at 100% 100%, rgba(31,200,169,.11), transparent 58%), var(--bg);
+}
+.social-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.social-layout {
+  width: min(1080px, 100%); margin: 0 auto; padding: 0 18px 48px;
+  display: grid; grid-template-columns: minmax(0, 680px) 320px; gap: 20px;
+  justify-content: center; align-items: start;
+}
+.social-main { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.social-head {
+  position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 10px;
+  padding: 16px 4px 12px; margin: 0 -4px;
+  background: color-mix(in srgb, var(--bg) 86%, transparent); backdrop-filter: blur(12px);
+}
+.social-head h1 {
+  font-size: 23px; letter-spacing: -.02em; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+.social-head .conv-main { min-width: 0; }
+.social-back {
+  flex: none; width: 40px; height: 40px; border-radius: 13px; font-size: 27px; line-height: 1;
+  border: 1px solid var(--line); background: var(--pane);
+}
+.social-back:hover, .social-refresh:hover { background: var(--hover); }
+.social-refresh {
+  flex: none; width: 38px; height: 38px; border-radius: 12px; font-size: 19px;
+  border: 1px solid var(--line); background: var(--pane);
+}
+.social-tabs {
+  display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px;
+}
+.social-tabs::-webkit-scrollbar { display: none; }
+.social-tabs button {
+  flex: 1 0 auto; padding: 10px 15px; border-radius: 999px; font-weight: 750; font-size: 14px;
+  color: var(--muted); border: 1px solid var(--line); background: var(--pane); white-space: nowrap;
+}
+.social-tabs button:hover { color: var(--text); background: var(--hover); }
+.social-tabs button.on {
+  color: #fff; border-color: transparent;
+  background: linear-gradient(135deg, var(--accent), #9b5cff 58%, var(--accent2));
+  box-shadow: 0 9px 22px rgba(124,92,255,.34);
+}
+.social-honest { margin: 0 4px; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.social-section { margin: 14px 4px 0; }
+.social-empty {
+  border: 1px dashed var(--line); border-radius: 20px; background: var(--pane);
+  line-height: 1.6;
+}
+.social-empty p { margin: 0; max-width: 44ch; }
+.social-loading { border: 0; background: none; padding-top: 90px; }
+.social-search { border-radius: 16px; padding: 14px 16px; background: var(--pane); }
+.social-toast {
+  position: fixed; z-index: 65; left: 50%; transform: translateX(-50%); bottom: 22px;
+  color: #fff; font-weight: 700; font-size: 14px; padding: 12px 18px; border-radius: 999px;
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+  box-shadow: var(--shadow); max-width: min(92vw, 560px); text-align: center;
+}
+.social-setup {
+  width: min(520px, calc(100% - 32px)); margin: 9dvh auto; text-align: center;
+  display: grid; gap: 13px; justify-items: center; padding: 38px 30px;
+  background: var(--pane); border: 1px solid var(--line); border-radius: 28px; box-shadow: var(--shadow);
+}
+.social-setup p { margin: 0; line-height: 1.65; }
+.social-setup-mark {
+  width: 82px; height: 82px; border-radius: 26px; display: grid; place-items: center; font-size: 40px;
+  background: linear-gradient(135deg, rgba(124,92,255,.38), rgba(31,200,169,.24));
+  box-shadow: 0 16px 40px rgba(124,92,255,.32);
+}
+
+/* La caja de publicar */
+.oye-composer {
+  position: relative; display: grid; gap: 11px; padding: 16px;
+  background: var(--pane); border: 1px solid var(--line); border-radius: 22px;
+  box-shadow: 0 12px 32px rgba(0,0,0,.13);
+}
+.oye-composer::before {
+  content: ''; position: absolute; inset: 0 22px auto; height: 3px; border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), var(--accent2));
+}
+.oye-composer.muted-box { color: var(--muted); line-height: 1.6; font-size: 14.5px; }
+.oye-composer-top { display: flex; gap: 12px; align-items: flex-start; }
+.oye-composer-write { position: relative; flex: 1; min-width: 0; }
+.oye-composer-write textarea {
+  border: 0; background: transparent; resize: vertical; min-height: 72px; max-height: 240px;
+  padding: 8px 4px; font-size: 16.5px; line-height: 1.55;
+}
+.oye-suggestions {
+  position: absolute; z-index: 30; left: 0; right: auto; top: calc(100% + 4px);
+  width: min(340px, 86vw); display: grid; padding: 6px;
+  background: var(--pane); border: 1px solid var(--line); border-radius: 17px; box-shadow: var(--shadow);
+}
+.oye-suggestions button {
+  display: flex; align-items: center; gap: 10px; text-align: left;
+  padding: 8px 10px; border-radius: 12px; min-width: 0;
+}
+.oye-suggestions button:hover { background: var(--hover); }
+.oye-suggestions span { display: grid; min-width: 0; }
+.oye-suggestions b, .oye-suggestions small {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.oye-preview { position: relative; }
+.oye-preview img { width: 100%; max-height: 340px; object-fit: cover; border-radius: 17px; display: block; }
+.oye-preview button {
+  position: absolute; top: 10px; right: 10px; width: 36px; height: 36px; border-radius: 50%;
+  color: #fff; background: rgba(5,8,14,.72); font-weight: 800;
+}
+.oye-poll-form {
+  display: grid; gap: 9px; padding: 14px; border-radius: 17px;
+  border: 1px solid var(--line); background: var(--pane2);
+}
+.oye-poll-option-row { display: flex; gap: 7px; align-items: center; }
+.oye-poll-option-row button { flex: none; width: 36px; height: 36px; border-radius: 11px; }
+.oye-poll-option-row button:hover { background: var(--hover); }
+.oye-poll-form-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.oye-poll-duration { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.oye-poll-duration select { width: auto; padding: 8px 10px; }
+.oye-emojis { display: flex; flex-wrap: wrap; gap: 2px; padding: 8px; border-radius: 15px; background: var(--pane2); }
+.oye-emojis button { font-size: 22px; padding: 5px; border-radius: 10px; }
+.oye-emojis button:hover { background: var(--hover); }
+.oye-composer-tools {
+  display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+  border-top: 1px solid var(--line); padding-top: 11px;
+}
+.oye-composer-tools > button { border-radius: 12px; }
+.oye-composer-tools > button:not(.primary):not(.oye-create-tag) {
+  width: 40px; height: 40px; font-size: 18px;
+}
+.oye-composer-tools > button:hover:not(.primary) { background: var(--hover); }
+.oye-composer-tools > button.on { background: linear-gradient(135deg, rgba(124,92,255,.36), rgba(31,200,169,.20)); }
+.oye-create-tag {
+  font-size: 13px; font-weight: 750; padding: 9px 12px; color: var(--accent2);
+  border: 1px solid color-mix(in srgb, var(--accent2) 45%, var(--line));
+}
+.oye-left { font-size: 12.5px; font-variant-numeric: tabular-nums; padding: 0 4px; }
+.oye-left.low { color: var(--danger); font-weight: 800; }
+.oye-publish { border-radius: 999px; padding: 10px 18px; }
+
+/* Un oye */
+.oye-list { display: grid; gap: 12px; }
+.oye-card {
+  position: relative; padding: 16px 18px 10px; border-radius: 22px;
+  background: var(--pane); border: 1px solid var(--line);
+  box-shadow: 0 8px 24px rgba(0,0,0,.09);
+}
+.oye-card.highlighted {
+  border-color: color-mix(in srgb, var(--accent) 62%, var(--line));
+  background:
+    radial-gradient(480px 200px at 0% 0%, rgba(124,92,255,.17), transparent 62%), var(--pane);
+  box-shadow: 0 14px 36px rgba(124,92,255,.20);
+}
+.oye-echo-note, .oye-pin-note, .oye-reply-note {
+  display: block; text-align: left; font-size: 12.5px; font-weight: 700;
+  color: var(--muted); padding: 0 0 8px 60px;
+}
+.oye-echo-note:hover, .oye-reply-note:hover { color: var(--accent2); }
+.oye-pin-note { color: var(--accent2); }
+.oye-reply-note { padding: 0 0 5px; font-weight: 600; }
+.oye-card-row { display: flex; gap: 12px; align-items: flex-start; }
+.oye-avatar-btn { flex: none; padding: 0; border-radius: 50%; }
+.oye-card-main { flex: 1; min-width: 0; display: grid; gap: 5px; }
+.oye-card-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.oye-author {
+  display: flex; align-items: baseline; gap: 6px; padding: 0; min-width: 0; text-align: left;
+}
+.oye-author b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.oye-author:hover b { text-decoration: underline; }
+.oye-when { white-space: nowrap; font-size: 12.5px; }
+.oye-menu-wrap { position: relative; flex: none; }
+.oye-menu-btn { width: 34px; height: 30px; border-radius: 10px; font-size: 18px; color: var(--muted); }
+.oye-menu-btn:hover { background: var(--hover); color: var(--text); }
+.oye-menu {
+  position: absolute; z-index: 35; right: 0; top: calc(100% + 4px); min-width: 220px;
+  display: grid; padding: 6px; background: var(--pane); border: 1px solid var(--line);
+  border-radius: 16px; box-shadow: var(--shadow);
+}
+.oye-menu button { text-align: left; padding: 10px 12px; border-radius: 11px; font-size: 14px; font-weight: 650; }
+.oye-menu button:hover { background: var(--hover); }
+.oye-body {
+  margin: 0; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-size: 15.5px; line-height: 1.58;
+}
+.oye-tag, .oye-mention {
+  padding: 0; font: inherit; font-weight: 750; color: var(--accent2); overflow-wrap: anywhere;
+}
+.oye-mention { color: color-mix(in srgb, var(--accent) 72%, var(--text)); }
+.oye-tag:hover, .oye-mention:hover { text-decoration: underline; }
+.oye-mention-dead { color: var(--muted); font-weight: 650; }
+.oye-link { color: var(--accent2); font-weight: 650; overflow-wrap: anywhere; }
+.oye-img {
+  width: 100%; max-height: 520px; object-fit: cover; display: block;
+  border-radius: 18px; border: 1px solid var(--line); margin-top: 5px;
+}
+.oye-quoted {
+  display: grid; gap: 7px; margin-top: 6px; padding: 13px 15px; cursor: pointer;
+  border: 1px solid var(--line); border-left: 4px solid var(--accent2);
+  border-radius: 16px; background: var(--pane2);
+}
+.oye-quoted:hover { background: var(--hover); }
+.oye-quoted.gone { color: var(--muted); font-size: 14px; cursor: default; }
+.oye-quoted-head { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.oye-quoted-img { width: 100%; max-height: 260px; object-fit: cover; border-radius: 13px; }
+.oye-ancestors { display: grid; gap: 12px; opacity: .92; }
+
+.oye-poll { display: grid; gap: 8px; margin-top: 7px; }
+.oye-poll-option {
+  position: relative; overflow: hidden; display: flex; justify-content: space-between; gap: 12px;
+  text-align: left; padding: 12px 15px; border-radius: 14px; font-weight: 700; font-size: 14.5px;
+  border: 1px solid color-mix(in srgb, var(--accent) 48%, var(--line)); background: var(--pane2);
+}
+.oye-poll-option i {
+  position: absolute; inset: 0 auto 0 0;
+  background: linear-gradient(90deg, rgba(124,92,255,.42), rgba(31,200,169,.30));
+  transition: width .45s ease;
+}
+.oye-poll-option span, .oye-poll-option b { position: relative; overflow-wrap: anywhere; }
+.oye-poll-option.mine { border-color: var(--accent2); }
+.oye-poll-option:hover:not(:disabled) { filter: brightness(1.12); }
+.oye-poll-option:disabled { cursor: default; }
+.oye-poll > small { font-size: 12.5px; }
+
+.oye-actions {
+  display: flex; align-items: center; gap: 2px; flex-wrap: wrap;
+  margin-top: 5px; padding-top: 6px; border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+}
+.oye-actions button, .oye-views {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 38px;
+  padding: 6px 11px; border-radius: 999px; font-size: 15px; color: var(--muted);
+}
+.oye-actions button span, .oye-views { font-size: 12.5px; font-weight: 750; font-variant-numeric: tabular-nums; }
+.oye-actions button:hover { background: var(--hover); color: var(--text); }
+.oye-actions button.on.like { color: #ff5c7a; background: rgba(255,59,87,.13); }
+.oye-actions button.on.eco { color: var(--accent2); background: rgba(31,200,169,.14); }
+.oye-actions button.on.saved { color: color-mix(in srgb, var(--accent) 70%, var(--text)); background: rgba(124,92,255,.18); }
+
+/* Gente, temas y el lado de la esquina */
+.social-people, .social-trends {
+  display: grid; padding: 8px; border-radius: 20px;
+  background: var(--pane); border: 1px solid var(--line);
+}
+.social-person { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 15px; }
+.social-person:hover { background: var(--hover); }
+.social-person-main {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 11px;
+  text-align: left; padding: 0;
+}
+.social-trend {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px;
+  text-align: left; padding: 10px; border-radius: 14px; width: 100%;
+}
+.social-trend:hover { background: var(--hover); }
+.social-trend b { color: var(--accent2); }
+.social-trend-row { display: flex; align-items: center; gap: 4px; }
+.social-trend-n {
+  flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 12.5px; font-weight: 900; color: #fff;
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+}
+.social-following-tag {
+  flex: none; font-weight: 800; color: var(--accent2); font-size: 11px;
+  padding: 4px 8px; border-radius: 999px; background: rgba(31,200,169,.14);
+}
+.social-side { display: grid; gap: 14px; align-content: start; position: sticky; top: 18px; padding-top: 18px; }
+.social-side-card {
+  display: grid; gap: 5px; padding: 17px 13px 13px; border-radius: 22px;
+  background: var(--pane); border: 1px solid var(--line);
+}
+.social-side-card h3 { margin: 0 7px 7px; font-size: 16px; letter-spacing: -.01em; }
+.social-side-card > .ghost { margin: 7px; text-align: center; }
+.social-side-card .social-person { padding: 6px 7px; }
+.social-side-note { margin: 0 6px; line-height: 1.6; }
+.social-hero {
+  display: grid; gap: 10px; padding: 20px; border-radius: 22px; border: 1px solid var(--line);
+  background: linear-gradient(135deg, rgba(124,92,255,.24), rgba(31,200,169,.12)), var(--pane);
+}
+.social-hero p { margin: 0; line-height: 1.65; font-size: 15.5px; }
+.social-hero-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.social-creator { padding: 0; color: var(--muted); font-size: 13.5px; text-align: left; }
+.social-creator:hover { color: var(--text); }
+
+/* 🎤 La tarima */
+.tarima {
+  overflow: hidden; border-radius: 26px; background: var(--pane);
+  border: 1px solid var(--line); box-shadow: 0 16px 42px rgba(0,0,0,.15);
+}
+.tarima-banner {
+  position: relative; height: clamp(140px, 24vw, 210px); display: grid; place-items: center;
+  background:
+    radial-gradient(420px 190px at 12% 0%, rgba(255,255,255,.28), transparent 62%),
+    radial-gradient(460px 220px at 92% 110%, rgba(31,200,169,.72), transparent 64%),
+    linear-gradient(120deg, #4b2ea8, var(--accent) 52%, #0d7c6c);
+}
+.tarima-banner img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.tarima-banner-mark {
+  font-size: 64px; filter: drop-shadow(0 14px 26px rgba(0,0,0,.38));
+}
+.tarima-body { padding: 0 22px 22px; display: grid; gap: 5px; }
+.tarima-top { display: flex; align-items: flex-end; gap: 10px; min-height: 58px; }
+.tarima-avatar {
+  margin-top: -52px; border-radius: 50%; padding: 5px; background: var(--pane);
+  box-shadow: 0 14px 34px rgba(124,92,255,.36); line-height: 0;
+}
+.tarima-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; padding-bottom: 4px; }
+.tarima-actions .primary { border-radius: 999px; }
+.tarima-actions .ghost { border-radius: 999px; text-align: center; }
+.tarima-name { margin: 7px 0 0; font-size: 26px; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.tarima-user { font-size: 14px; }
+.tarima-bio { margin: 8px 0 2px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tarima-facts { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 7px; color: var(--muted); font-size: 13.5px; }
+.tarima-facts a { color: var(--accent2); font-weight: 750; text-decoration: none; overflow-wrap: anywhere; }
+.tarima-facts a:hover { text-decoration: underline; }
+.tarima-counts { display: flex; flex-wrap: wrap; gap: 8px 22px; margin-top: 13px; }
+.tarima-counts > span, .tarima-counts button { padding: 0; font-size: 14.5px; }
+.tarima-counts button:hover { text-decoration: underline; }
+.tarima-tags { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; margin-top: 14px; }
+.tarima-tags button {
+  font-size: 13px; font-weight: 800; color: var(--accent2); padding: 6px 12px; border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent2) 45%, var(--line));
+  background: rgba(31,200,169,.10);
+}
+.tarima-edit-banner {
+  height: 110px; border-radius: 17px; overflow: hidden; display: grid; place-items: center; font-size: 38px;
+  background: linear-gradient(120deg, #4b2ea8, var(--accent) 52%, #0d7c6c);
+}
+.tarima-edit-banner img { width: 100%; height: 100%; object-fit: cover; }
+.tarima-edit-files { display: flex; gap: 8px; flex-wrap: wrap; }
+.social-quote-modal { width: min(560px, 100%); }
+.social-quote-modal .oye-composer { box-shadow: none; }
+
+/* 🔔 Avisos */
+.social-avisos { display: grid; gap: 9px; }
+.social-aviso {
+  display: flex; align-items: center; gap: 12px; text-align: left; width: 100%;
+  padding: 14px 16px; border-radius: 19px; background: var(--pane); border: 1px solid var(--line);
+}
+.social-aviso:hover { background: var(--hover); }
+.social-aviso.unread {
+  border-color: color-mix(in srgb, var(--accent2) 55%, var(--line));
+  background: linear-gradient(135deg, rgba(31,200,169,.13), rgba(124,92,255,.10)), var(--pane);
+}
+.social-aviso-icon { flex: none; font-size: 20px; }
+.social-aviso .conv-main { gap: 3px; }
+.social-aviso-line { font-size: 14.5px; line-height: 1.45; }
+.social-aviso-post {
+  white-space: normal !important; line-height: 1.5;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.social-aviso-dot {
+  flex: none; width: 10px; height: 10px; border-radius: 50%;
+  background: var(--accent2); box-shadow: 0 0 10px var(--accent2);
+}
+
+@media (max-width: 1020px) {
+  .social-layout { grid-template-columns: minmax(0, 680px); }
+  .social-side { display: none; }
+}
+@media (max-width: 760px) {
+  .shell.social-shell { grid-template-columns: 58px 1fr; }
+  .social-layout { padding: 0 10px 40px; }
+  .social-head { padding: 12px 2px 9px; }
+  .social-head h1 { font-size: 20px; }
+  .social-head .ghost.small { padding: 7px 9px; font-size: 12px; }
+  .oye-card { padding: 14px 13px 7px; border-radius: 19px; }
+  .oye-echo-note, .oye-pin-note { padding-left: 0; }
+  .oye-actions button, .oye-views { padding: 6px 8px; }
+  .oye-composer { padding: 13px; }
+  .tarima-body { padding: 0 16px 18px; }
+  .tarima-avatar { margin-top: -42px; }
+  .tarima-avatar .avatar { width: 84px !important; height: 84px !important; }
+  .tarima-top { flex-wrap: wrap; }
+  .tarima-name { font-size: 23px; }
+  .social-aviso { padding: 12px; gap: 9px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .oye-poll-option i { transition: none; }
+}

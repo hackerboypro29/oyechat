@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase, isConfigured, authCallback, clearAuthCallbackUrl } from './supabaseClient'
 import CallManager from './CallManager'
 import { AdminPanel, UserName } from './AdminTools'
 import AboutUs from './AboutUs'
 import PupaAssistant from './PupaAssistant'
+import Social from './Social'
 
 const EMOJIS = ['😀','😂','😍','🥰','😎','🤔','😴','🙌','👍','👏','🔥','❤️','💯','🎉','😢','😡','🙏','👀','💪','🌙','☀️','🍕','⚽','🎵']
 const REACTIONS = ['❤️','😂','😮','😢','👍','🔥']
@@ -68,7 +69,11 @@ export default function App() {
   const [selectedId, setSelectedId] = useState(null)
   const [messages, setMessages] = useState([])
   const [reactions, setReactions] = useState([])
-  const [view, setView] = useState('chats') // chats | people | archived | settings
+  // tarima | esquina | avisos | chats | people | explore | archived | admin | settings
+  // Al entrar se abre La Esquina 🌆; los chats quedan a un toque en 💬
+  const [view, setView] = useState('esquina')
+  const [socialNav, setSocialNav] = useState({ kind: 'esquina', userId: null, nonce: 0 })
+  const [socialUnread, setSocialUnread] = useState(0)
   const [search, setSearch] = useState('')
   const [msgResults, setMsgResults] = useState([])
   const [draft, setDraft] = useState('')
@@ -141,6 +146,13 @@ export default function App() {
   const renderConvTitle = (conv) => conv.type === 'group'
     ? (conv.title || 'Grupo')
     : <UserName profile={otherProfile(conv)} adminsById={adminsById} fallback="Chat" />
+
+  const isSocial = ['tarima', 'esquina', 'avisos'].includes(view)
+  const activateSocial = useCallback(() => setView('esquina'), [])
+  function goSocial(kind, userId = null) {
+    setView(kind); setMobileChat(false); setShowDetails(false)
+    setSocialNav((n) => ({ kind, userId, nonce: n.nonce + 1 }))
+  }
 
   function fail(e) {
     setError(e?.message || String(e))
@@ -281,7 +293,7 @@ export default function App() {
   // Buscar texto dentro de los mensajes
   useEffect(() => {
     const q = search.trim()
-    if (q.length < 2 || view === 'people' || view === 'settings' || view === 'admin' || view === 'explore') { setMsgResults([]); return }
+    if (q.length < 2 || !['chats', 'archived'].includes(view)) { setMsgResults([]); return }
     const timer = setTimeout(async () => {
       const safe = q.replace(/[%_\\]/g, ' ')
       const { data } = await supabase.from('oye_messages').select('*')
@@ -537,11 +549,20 @@ export default function App() {
         : ''
 
   return (
-    <div className={`shell ${mobileChat ? 'mobile-chat' : ''} ${showDetails ? 'with-details' : ''}`}>
+    <div className={`shell ${mobileChat ? 'mobile-chat' : ''} ${showDetails ? 'with-details' : ''} ${isSocial ? 'social-shell' : ''}`}>
       {error && <div className="toast">{error}</div>}
 
       <nav className="rail">
         <div className="logo">O</div>
+        <button className={view === 'tarima' ? 'on' : ''} title="Mi Tarima 🎤 tu perfil" aria-label="Mi Tarima, tu perfil" onClick={() => goSocial('tarima')}>🎤</button>
+        <button className={view === 'esquina' ? 'on' : ''} title="La Esquina 🌆 los oyes de OyeChat" aria-label="La Esquina, los oyes de OyeChat" onClick={() => goSocial('esquina')}>🌆</button>
+        <button className={`rail-avisos ${view === 'avisos' ? 'on' : ''}`}
+          title={socialUnread ? `Avisos 🔔 ${socialUnread} sin leer` : 'Avisos 🔔'}
+          aria-label={socialUnread ? `Avisos, ${socialUnread} sin leer` : 'Avisos'}
+          onClick={() => goSocial('avisos')}>
+          🔔{socialUnread > 0 && <i className="rail-badge">{socialUnread > 99 ? '99+' : socialUnread}</i>}
+        </button>
+        <span className="rail-divider" />
         <button className={view === 'chats' ? 'on' : ''} title="Chats" onClick={() => { setView('chats'); setMobileChat(false) }}>💬</button>
         <button className={view === 'people' ? 'on' : ''} title="Personas" onClick={() => { setView('people'); setMobileChat(false) }}>👥</button>
         <button className={view === 'explore' ? 'on' : ''} title="Grupos públicos" onClick={() => { setView('explore'); setMobileChat(false) }}>🌐</button>
@@ -553,10 +574,30 @@ export default function App() {
         <span className="rail-spacer" />
         <button title={theme === 'dark' ? 'Modo claro' : 'Modo oscuro'}
           onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? '☀️' : '🌙'}</button>
-        <button className="rail-me" title={profile.display_name} onClick={() => setView('settings')}>
+        <button className="rail-me" title={`Mi Tarima · ${profile.display_name}`} onClick={() => goSocial('tarima')}>
           <Avatar profile={profile} size={38} />
         </button>
       </nav>
+
+      <Social
+        user={user}
+        profile={profile}
+        profiles={profiles}
+        adminsById={adminsById}
+        can={can}
+        muted={Boolean(myRestriction?.muted)}
+        blockedIds={relations.filter((r) => r.blocked).map((r) => r.other_id)}
+        active={isSocial}
+        nav={socialNav}
+        onUnread={setSocialUnread}
+        onActivate={activateSocial}
+        fail={fail}
+        startDirect={startDirect}
+        onProfileUpdated={(updated) => {
+          setProfile(updated); setEditName(updated.display_name); setEditBio(updated.bio || '')
+          loadAll()
+        }}
+      />
 
       <aside className="pane-list">
         <header className="list-head">
@@ -645,6 +686,7 @@ export default function App() {
                       <b>{rel?.favorite ? '⭐ ' : ''}<UserName profile={p} adminsById={adminsById} /></b>
                       <small>@{p.username}{isOnline(p) ? ' · en línea' : ''}{p.bio ? ` · ${p.bio}` : ''}</small>
                     </span>
+                    <button title="Ver su tarima 🎤" onClick={() => goSocial('tarima', p.id)}>🎤</button>
                     <button title="Favorito" onClick={() => setRelation(p.id, { favorite: !rel?.favorite })}>⭐</button>
                     {rel?.blocked
                       ? <button className="ghost small" onClick={() => setRelation(p.id, { blocked: false })}>Desbloquear</button>
