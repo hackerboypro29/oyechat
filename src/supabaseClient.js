@@ -17,6 +17,7 @@ export function parseAuthCallback(hash = '', search = '') {
   }
 
   const type = params.get('type')
+  if (type === 'recovery') return { status: 'recovery', type }
   if (type === 'signup' || type === 'email') return { status: 'verified', type }
   return null
 }

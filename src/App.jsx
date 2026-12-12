@@ -485,6 +485,13 @@ export default function App() {
       </div>
     </div>
   )
+  if (verification?.status === 'recovery') return (
+    <RecoveryScreen
+      ready={authReady}
+      user={user}
+      onDone={() => { clearAuthCallbackUrl(); setVerification(null) }}
+    />
+  )
   if (verification) return (
     <VerificationScreen
       verification={verification}
@@ -1092,6 +1099,53 @@ function VerificationScreen({ verification, ready, user, profile, onContinue }) 
   )
 }
 
+function RecoveryScreen({ ready, user, onDone }) {
+  const [password, setPassword] = useState('')
+  const [confirm, setConfirm] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [done, setDone] = useState(false)
+
+  async function submit(ev) {
+    ev.preventDefault(); setMsg('')
+    if (password.length < 8) return setMsg('Usa al menos 8 caracteres, boss.')
+    if (password !== confirm) return setMsg('Las contraseñas no coinciden.')
+    setBusy(true)
+    const { error } = await supabase.auth.updateUser({ password })
+    setBusy(false)
+    if (error) return setMsg(error.message)
+    setDone(true)
+  }
+
+  return (
+    <div className="center-screen">
+      <form className="card" onSubmit={submit}>
+        <div className="logo big-logo">O</div>
+        <h1>{done ? '¡Contraseña cambiada! 🔐' : 'Nueva contraseña'}</h1>
+        <p className="muted">
+          {done
+            ? 'Listo, mi hermano. Ya puedes entrar con tu contraseña nueva.'
+            : ready && !user
+              ? 'Este enlace venció o ya fue usado. Vuelve a pedir uno desde “¿Olvidaste tu contraseña?”'
+              : 'Escribe tu contraseña nueva para OyeChat.'}
+        </p>
+        {!done && user && (
+          <>
+            <label>Nueva contraseña<input type="password" required minLength={8} value={password}
+              onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" /></label>
+            <label>Repítela<input type="password" required minLength={8} value={confirm}
+              onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" /></label>
+          </>
+        )}
+        {msg && <p className="notice">{msg}</p>}
+        {done || (ready && !user)
+          ? <button type="button" className="primary" onClick={onDone}>Seguir a OyeChat</button>
+          : <button className="primary" disabled={busy || !ready}>{busy ? 'Guardando…' : 'Guardar contraseña nueva'}</button>}
+      </form>
+    </div>
+  )
+}
+
 function AuthScreen({ theme, setTheme }) {
   const [mode, setMode] = useState('in')
   const [email, setEmail] = useState('')
@@ -1102,6 +1156,16 @@ function AuthScreen({ theme, setTheme }) {
 
   async function submit(ev) {
     ev.preventDefault(); setBusy(true); setMsg('')
+    if (mode === 'forgot') {
+      const { error } = await supabase.auth.resetPasswordForEmail(email, {
+        redirectTo: `${window.location.origin}${window.location.pathname}`,
+      })
+      setBusy(false)
+      if (error) return setMsg(error.message)
+      setMsg('Si ese email tiene cuenta, te enviamos un enlace para crear una contraseña nueva. Revisa tu correo.')
+      setMode('in')
+      return
+    }
     const { data, error } = mode === 'in'
       ? await supabase.auth.signInWithPassword({ email, password })
       : await supabase.auth.signUp({
@@ -1120,13 +1184,22 @@ function AuthScreen({ theme, setTheme }) {
       <form className="card" onSubmit={submit}>
         <div className="logo big-logo">O</div>
         <h1>OyeChat</h1>
-        <p className="muted">Chats, grupos, fotos y notas de voz.</p>
+        <p className="muted">{mode === 'forgot'
+          ? 'Pon tu email y te enviamos un enlace para crear una contraseña nueva.'
+          : 'Chats, grupos, fotos y notas de voz.'}</p>
         <label>Email<input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" /></label>
-        <label>Contraseña<input type="password" required minLength={6} value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          autoComplete={mode === 'in' ? 'current-password' : 'new-password'} /></label>
+        {mode !== 'forgot' && (
+          <label>Contraseña<input type="password" required minLength={6} value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete={mode === 'in' ? 'current-password' : 'new-password'} /></label>
+        )}
         {msg && <p className="notice">{msg}</p>}
-        <button className="primary" disabled={busy}>{busy ? 'Un momento…' : mode === 'in' ? 'Entrar' : 'Crear cuenta'}</button>
+        <button className="primary" disabled={busy}>{busy ? 'Un momento…' : mode === 'in' ? 'Entrar' : mode === 'forgot' ? 'Enviarme el enlace' : 'Crear cuenta'}</button>
+        {mode === 'in' && (
+          <button type="button" className="link" onClick={() => { setMode('forgot'); setMsg('') }}>
+            ¿Olvidaste tu contraseña?
+          </button>
+        )}
         <button type="button" className="link" onClick={() => { setMode(mode === 'in' ? 'up' : 'in'); setMsg('') }}>
           {mode === 'in' ? '¿No tienes cuenta? Créala' : '¿Ya tienes cuenta? Entra'}
         </button>
