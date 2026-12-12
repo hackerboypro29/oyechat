@@ -567,7 +567,8 @@ small { color: var(--muted); }
 .pupa-entry { background: linear-gradient(135deg, rgba(31,200,169,.22), rgba(124,92,255,.14)); }
 .pupa-back { z-index: 60; }
 .pupa {
-  position: relative; width: min(480px, 100%); height: min(720px, 94dvh);
+  position: relative; width: min(480px, 100%); height: min(720px, calc(100dvh - 36px));
+  min-height: 0;
   display: flex; flex-direction: column; overflow: hidden;
   background:
     radial-gradient(420px 240px at 0% 0%, rgba(124,92,255,.24), transparent 62%),
@@ -597,21 +598,45 @@ small { color: var(--muted); }
   border: 1px solid var(--line); background: var(--pane2);
 }
 .pupa-close:hover { background: var(--hover); }
+/* La conversación tiene su propio scroll, sí o sí: altura acotada,
+   bloque normal (las filas de un flex en columna se aplastaban con
+   mensajes largos en vez de dejar bajar), rueda, dedo y barra. */
+.pupa-scroll-wrap { position: relative; flex: 1 1 auto; min-height: 0; display: flex; }
 .pupa-messages {
-  flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 11px;
-  padding: 18px 16px 8px; scrollbar-width: thin;
+  flex: 1 1 auto; min-height: 0; min-width: 0; width: 100%;
+  overflow-y: auto; overflow-x: hidden; display: block;
+  padding: 18px 16px 14px; scrollbar-width: thin; scrollbar-color: var(--accent) transparent;
+  overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y;
 }
-.pupa-row { display: flex; gap: 8px; align-items: flex-end; animation: verify-rise .3s ease-out both; }
+.pupa-messages::-webkit-scrollbar { width: 9px; }
+.pupa-messages::-webkit-scrollbar-thumb {
+  border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
+  background-color: var(--accent);
+}
+.pupa-messages::-webkit-scrollbar-track { background: transparent; }
+.pupa-down {
+  position: absolute; right: 14px; bottom: 12px; z-index: 3;
+  width: 40px; height: 40px; border-radius: 50%; color: #fff; font-size: 19px; font-weight: 800;
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+  box-shadow: 0 10px 24px rgba(0,0,0,.30);
+}
+.pupa-row {
+  display: flex; gap: 8px; align-items: flex-end; width: 100%; min-width: 0;
+  margin-bottom: 11px; animation: verify-rise .3s ease-out both;
+}
+.pupa-row:last-child { margin-bottom: 2px; }
 .pupa-row.me { justify-content: flex-end; }
 .pupa-mini {
   width: 30px; height: 30px; flex: none; border-radius: 10px; display: grid; place-items: center;
   font-size: 16px; background: linear-gradient(135deg, var(--accent), var(--accent2));
 }
 .pupa-bubble {
-  max-width: 84%; padding: 12px 15px; font-size: 14.5px; line-height: 1.62;
-  white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: 0 5px 16px rgba(0,0,0,.12);
+  max-width: min(84%, 380px); min-width: 0; padding: 12px 15px; font-size: 14.5px; line-height: 1.62;
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; hyphens: auto;
+  box-shadow: 0 5px 16px rgba(0,0,0,.12);
   background: var(--theirs); border: 1px solid var(--line); border-radius: 20px 20px 20px 6px;
 }
+.pupa-bubble a { overflow-wrap: anywhere; word-break: break-all; }
 .pupa-row.me .pupa-bubble {
   color: #fff; border: 0; border-radius: 20px 20px 6px 20px;
   background: linear-gradient(135deg, var(--mine), #8a5cff);
@@ -639,10 +664,14 @@ small { color: var(--muted); }
 }
 .pupa-chips button:hover:not(:disabled) { filter: brightness(1.14); transform: translateY(-1px); }
 .pupa-chips button:disabled { opacity: .5; cursor: default; }
-.pupa-composer { display: flex; gap: 8px; padding: 10px 14px 6px; flex: none; }
-.pupa-composer input { border-radius: 16px; padding: 13px 15px; }
+.pupa-composer { display: flex; gap: 8px; align-items: flex-end; padding: 10px 14px 6px; flex: none; }
+.pupa-composer textarea {
+  border-radius: 16px; padding: 13px 15px; resize: none; line-height: 1.5;
+  min-height: 48px; max-height: 128px; overflow-y: auto; min-width: 0;
+  overflow-wrap: anywhere; scrollbar-width: thin;
+}
 .pupa-composer .send {
-  width: 48px; flex: none; border-radius: 16px; color: #fff; font-size: 17px;
+  width: 48px; height: 48px; flex: none; border-radius: 16px; color: #fff; font-size: 17px;
   background: linear-gradient(135deg, var(--accent), var(--accent2));
   box-shadow: 0 10px 24px rgba(124,92,255,.34);
 }
@@ -662,10 +691,13 @@ small { color: var(--muted); }
   border: 1px solid var(--line); background: var(--pane);
 }
 .pupa-taught.off { opacity: .58; }
+.pupa-taught b, .pupa-taught small { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
 .pupa-taught b { font-size: 14.5px; }
 .pupa-taught p { margin: 2px 0 4px; color: var(--muted); font-size: 13.5px; line-height: 1.58; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 560px) {
-  .pupa { height: 96dvh; border-radius: 24px; }
+  .pupa-back { padding: 10px; }
+  .pupa { height: calc(100dvh - 20px); border-radius: 24px; }
+  .pupa-messages { padding: 14px 12px 12px; }
   .pupa-bubble { max-width: 88%; }
   .pupa-who small { font-size: 11.5px; }
 }

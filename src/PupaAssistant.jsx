@@ -35,7 +35,10 @@ export default function PupaAssistant({ onClose }) {
   const [taught, setTaught] = useState([])
   const [draft, setDraft] = useState('')
   const [typing, setTyping] = useState(false)
-  const bottomRef = useRef(null)
+  const [atBottom, setAtBottom] = useState(true)
+  const scrollRef = useRef(null)
+  const stickRef = useRef(true)
+  const inputRef = useRef(null)
   const timerRef = useRef(null)
   const taughtRef = useRef([])
   taughtRef.current = taught
@@ -61,13 +64,39 @@ export default function PupaAssistant({ onClose }) {
     return () => { alive = false }
   }, [])
 
+  // Solo bajamos solos si ya estabas abajo (o acabas de preguntar):
+  // si subiste a leer algo viejo, Pupa no te arrastra.
+  function scrollDown(smooth = true) {
+    const el = scrollRef.current
+    if (!el) return
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
+  }
+
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    if (stickRef.current) requestAnimationFrame(() => scrollDown())
   }, [messages, typing])
+
+  function onScroll() {
+    const el = scrollRef.current
+    if (!el) return
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 90
+    stickRef.current = near
+    setAtBottom(near)
+  }
+
+  // La cajita crece con preguntas largas y luego hace su propio scroll.
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`
+  }, [draft])
 
   function ask(raw) {
     const text = String(raw || '').trim()
     if (!text || typing) return
+    stickRef.current = true
+    setAtBottom(true)
     setDraft('')
     setMessages((old) => [...old, { from: 'me', text }])
     setTyping(true)
@@ -91,7 +120,8 @@ export default function PupaAssistant({ onClose }) {
           <button type="button" className="pupa-close" onClick={onClose} aria-label="Cerrar">✕</button>
         </header>
 
-        <div className="pupa-messages" aria-live="polite">
+        <div className="pupa-scroll-wrap">
+        <div className="pupa-messages" aria-live="polite" ref={scrollRef} onScroll={onScroll}>
           {messages.map((m, i) => (
             <div key={i} className={`pupa-row ${m.from}`}>
               {m.from === 'pupa' && <span className="pupa-mini" aria-hidden="true">👮</span>}
@@ -106,7 +136,12 @@ export default function PupaAssistant({ onClose }) {
               </div>
             </div>
           )}
-          <div ref={bottomRef} />
+        </div>
+        {!atBottom && (
+          <button type="button" className="pupa-down" aria-label="Bajar al último mensaje"
+            title="Bajar al último mensaje"
+            onClick={() => { stickRef.current = true; setAtBottom(true); scrollDown() }}>↓</button>
+        )}
         </div>
 
         <div className="pupa-chips">
@@ -116,8 +151,11 @@ export default function PupaAssistant({ onClose }) {
         </div>
 
         <form className="pupa-composer" onSubmit={(e) => { e.preventDefault(); ask(draft) }}>
-          <input value={draft} maxLength={300} autoFocus
+          <textarea ref={inputRef} value={draft} maxLength={1000} rows={1} autoFocus
             placeholder="Pregúntale a Pupa…"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask(draft) }
+            }}
             onChange={(e) => setDraft(e.target.value)} />
           <button className="send" title="Preguntar" disabled={typing || !draft.trim()}>➤</button>
         </form>
