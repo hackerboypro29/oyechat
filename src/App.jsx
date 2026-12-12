@@ -5,6 +5,7 @@ import { AdminPanel, UserName } from './AdminTools'
 import AboutUs from './AboutUs'
 import PupaAssistant from './PupaAssistant'
 import Social from './Social'
+import { getLang, setLanguage } from './translator'
 
 const EMOJIS = ['😀','😂','😍','🥰','😎','🤔','😴','🙌','👍','👏','🔥','❤️','💯','🎉','😢','😡','🙏','👀','💪','🌙','☀️','🍕','⚽','🎵']
 const REACTIONS = ['❤️','😂','😮','😢','👍','🔥']
@@ -51,8 +52,32 @@ function Attachment({ message }) {
   return <a className="attach-file" href={url} target="_blank" rel="noreferrer">📎 {message.attachment_name || 'Archivo'}</a>
 }
 
+// Traductor español -> inglés: queda encendido (localStorage) hasta apagarlo.
+function LangToggle({ lang, onToggle, rail = false, corner = false }) {
+  const on = lang === 'en'
+  if (rail) return (
+    <button type="button" data-no-translate aria-pressed={on}
+      className={`rail-lang ${on ? 'on' : ''}`}
+      title={on ? 'English on — tap to go back to Español' : 'Traducir a English'}
+      aria-label={on ? 'English on. Tap to go back to Spanish' : 'Traducir la interfaz a inglés'}
+      onClick={onToggle}>
+      <span aria-hidden="true">🌐</span><small>{on ? 'EN' : 'ES'}</small>
+    </button>
+  )
+  return (
+    <button type="button" data-no-translate aria-pressed={on}
+      className={`${corner ? 'lang-corner' : 'link'} lang-toggle ${on ? 'on' : ''}`}
+      title={on ? 'English on — tap to go back to Español' : 'Traducir a English'}
+      onClick={onToggle}>
+      {on ? '🌐 English: on · Español' : '🌐 English'}
+    </button>
+  )
+}
+
 export default function App() {
   const [theme, setTheme] = useState(() => localStorage.getItem('oye-theme') || 'dark')
+  const [lang, setLang] = useState(getLang)
+  const toggleLang = () => setLang((l) => (l === 'en' ? 'es' : 'en'))
   const [user, setUser] = useState(null)
   const [profile, setProfile] = useState(null)
   const [profileLoadedFor, setProfileLoadedFor] = useState(null)
@@ -118,6 +143,10 @@ export default function App() {
     document.documentElement.dataset.theme = theme
     localStorage.setItem('oye-theme', theme)
   }, [theme])
+
+  // Se aplica en cada pantalla (entrar, verificación, chats...) y se guarda:
+  // si quedó en inglés, sigue en inglés al recargar hasta que lo apaguen.
+  useEffect(() => { setLanguage(lang) }, [lang])
 
   // Si la sesión tarda demasiado, la pantalla de verificación no debe
   // dejar a nadie atrapado: el botón se activa y sigue el flujo normal.
@@ -501,6 +530,7 @@ export default function App() {
   )
   if (verification?.status === 'recovery') return (
     <RecoveryScreen
+      lang={lang} onToggleLang={toggleLang}
       ready={authReady}
       user={user}
       onDone={() => { clearAuthCallbackUrl(); setVerification(null) }}
@@ -508,6 +538,7 @@ export default function App() {
   )
   if (verification) return (
     <VerificationScreen
+      lang={lang} onToggleLang={toggleLang}
       verification={verification}
       ready={(authReady && profileReady) || verificationTimedOut}
       user={user}
@@ -516,10 +547,10 @@ export default function App() {
     />
   )
   if (!authReady) return <div className="center-screen"><div className="logo pulse">O</div></div>
-  if (!user) return <AuthScreen theme={theme} setTheme={setTheme} />
+  if (!user) return <AuthScreen theme={theme} setTheme={setTheme} lang={lang} onToggleLang={toggleLang} />
   if (!profileReady) return <div className="center-screen"><div className="logo pulse">O</div></div>
   if (!profile) return (
-    <ProfileSetup user={user} onDone={(p) => { setProfile(p); setEditName(p.display_name); setEditBio(p.bio || '') }} />
+    <ProfileSetup lang={lang} onToggleLang={toggleLang} user={user} onDone={(p) => { setProfile(p); setEditName(p.display_name); setEditBio(p.bio || '') }} />
   )
 
   if (adminLoaded && myRestriction?.banned) return (
@@ -574,6 +605,7 @@ export default function App() {
         <span className="rail-spacer" />
         <button title={theme === 'dark' ? 'Modo claro' : 'Modo oscuro'}
           onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? '☀️' : '🌙'}</button>
+        <LangToggle rail lang={lang} onToggle={toggleLang} />
       </nav>
 
       <Social
@@ -1092,7 +1124,7 @@ export default function App() {
   )
 }
 
-function VerificationScreen({ verification, ready, user, profile, onContinue }) {
+function VerificationScreen({ verification, ready, user, profile, onContinue, lang, onToggleLang }) {
   const verified = verification.status === 'verified'
   const expired = verification.code === 'otp_expired'
   const buttonText = verified && !ready
@@ -1137,12 +1169,13 @@ function VerificationScreen({ verification, ready, user, profile, onContinue }) 
             ? 'Un momentito, estamos cargando tu sesión…'
             : 'Chats, grupos, fotos y notas de voz.'}
         </p>
+        <LangToggle lang={lang} onToggle={onToggleLang} />
       </main>
     </div>
   )
 }
 
-function RecoveryScreen({ ready, user, onDone }) {
+function RecoveryScreen({ ready, user, onDone, lang, onToggleLang }) {
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [msg, setMsg] = useState('')
@@ -1184,12 +1217,13 @@ function RecoveryScreen({ ready, user, onDone }) {
         {done || (ready && !user)
           ? <button type="button" className="primary" onClick={onDone}>Seguir a OyeChat</button>
           : <button className="primary" disabled={busy || !ready}>{busy ? 'Guardando…' : 'Guardar contraseña nueva'}</button>}
+        <LangToggle lang={lang} onToggle={onToggleLang} />
       </form>
     </div>
   )
 }
 
-function AuthScreen({ theme, setTheme }) {
+function AuthScreen({ theme, setTheme, lang, onToggleLang }) {
   const [mode, setMode] = useState('in')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -1225,6 +1259,7 @@ function AuthScreen({ theme, setTheme }) {
   }
   return (
     <div className="center-screen">
+      <LangToggle corner lang={lang} onToggle={onToggleLang} />
       <form className="card" onSubmit={submit}>
         <div className="logo big-logo">O</div>
         <h1>OyeChat</h1>
@@ -1263,7 +1298,7 @@ function AuthScreen({ theme, setTheme }) {
   )
 }
 
-function ProfileSetup({ user, onDone }) {
+function ProfileSetup({ user, onDone, lang, onToggleLang }) {
   const [name, setName] = useState('')
   const [username, setUsername] = useState('')
   const [msg, setMsg] = useState('')
@@ -1289,6 +1324,7 @@ function ProfileSetup({ user, onDone }) {
         {msg && <p className="notice">{msg}</p>}
         <button className="primary">Empezar a chatear</button>
         <button type="button" className="link" onClick={() => supabase.auth.signOut()}>Cerrar sesión</button>
+        <LangToggle lang={lang} onToggle={onToggleLang} />
       </form>
     </div>
   )
