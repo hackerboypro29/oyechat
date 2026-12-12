@@ -1597,6 +1597,201 @@ begin
 end;
 $$;
 
+
+-- ---------------- Pupa, el asistente ----------------
+-- Las preguntas y respuestas que los admins le enseñan a Pupa desde el
+-- panel admin. Las activadas las puede leer cualquiera (también sin
+-- sesión, porque Pupa ayuda en la pantalla de entrar), así que nada de
+-- secretos. Escribir solo puede el super admin o un admin con el
+-- permiso manage_users, impuesto por RLS. Sin esta tabla, Pupa igual
+-- responde con las respuestas que trae la app de fábrica.
+
+create table if not exists public.oye_bot_answers (
+  id uuid primary key default gen_random_uuid(),
+  question text not null check (char_length(trim(question)) between 1 and 200),
+  keywords text not null default '' check (char_length(keywords) <= 400),
+  answer text not null check (char_length(trim(answer)) between 1 and 2000),
+  enabled boolean not null default true,
+  updated_by uuid references auth.users(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists oye_bot_answers_enabled_idx
+  on public.oye_bot_answers (enabled, updated_at desc);
+
+-- Quién puede enseñarle: oye_has_permission ya incluye al super admin.
+-- Una cuenta baneada no enseña nada, aunque conserve permisos.
+create or replace function public.oye_can_teach_pupa()
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select auth.uid() is not null
+     and public.oye_has_permission('manage_users')
+     and not public.oye_im_globally_banned();
+$$;
+
+revoke execute on function public.oye_can_teach_pupa() from public, anon;
+grant execute on function public.oye_can_teach_pupa() to authenticated;
+
+create or replace function public.oye_touch_bot_answer()
+returns trigger
+language plpgsql set search_path = public
+as $$
+begin
+  new.id := old.id;
+  new.created_at := old.created_at;
+  new.updated_at := now();
+  return new;
+end;
+$$;
+
+revoke execute on function public.oye_touch_bot_answer() from public, anon;
+grant execute on function public.oye_touch_bot_answer() to authenticated;
+
+drop trigger if exists oye_bot_answers_touch on public.oye_bot_answers;
+create trigger oye_bot_answers_touch
+  before update on public.oye_bot_answers
+  for each row execute function public.oye_touch_bot_answer();
+
+-- ---------------- Seguridad (RLS) ----------------
+
+alter table public.oye_bot_answers enable row level security;
+
+revoke all on public.oye_bot_answers from public, anon, authenticated;
+grant select on public.oye_bot_answers to anon;
+grant select, insert, update, delete on public.oye_bot_answers to authenticated;
+grant all on public.oye_bot_answers to service_role;
+
+-- Sin sesión: solo las respuestas activadas.
+drop policy if exists oye_bot_answers_select_anon on public.oye_bot_answers;
+create policy oye_bot_answers_select_anon on public.oye_bot_answers
+  for select to anon using (enabled);
+
+-- Con sesión: las activadas, y todas si puedes enseñarle
+-- (así el panel admin ve también las apagadas).
+drop policy if exists oye_bot_answers_select on public.oye_bot_answers;
+create policy oye_bot_answers_select on public.oye_bot_answers
+  for select to authenticated
+  using (enabled or public.oye_can_teach_pupa());
+
+drop policy if exists oye_bot_answers_insert on public.oye_bot_answers;
+create policy oye_bot_answers_insert on public.oye_bot_answers
+  for insert to authenticated
+  with check (public.oye_can_teach_pupa() and updated_by = auth.uid());
+
+drop policy if exists oye_bot_answers_update on public.oye_bot_answers;
+create policy oye_bot_answers_update on public.oye_bot_answers
+  for update to authenticated
+  using (public.oye_can_teach_pupa())
+  with check (public.oye_can_teach_pupa() and updated_by = auth.uid());
+
+drop policy if exists oye_bot_answers_delete on public.oye_bot_answers;
+create policy oye_bot_answers_delete on public.oye_bot_answers
+  for delete to authenticated
+  using (public.oye_can_teach_pupa());
+
+
+-- ---------------- Estadísticas de la página ----------------
+-- oye_admin_stats(): conteos (usuarios, nuevos de 2 días o menos, de la
+-- casa de más de 2 días, grupos, chats, mensajes, admins, baneados,
+-- respuestas de Pupa) y los 1000 perfiles más nuevos, para el panel
+-- admin. Solo números y datos de perfil: nunca el contenido de un
+-- mensaje ni correos. Solo el super admin o un admin con manage_users,
+-- impuesto aquí dentro; sin esta función, el panel avisa y la app sigue.
+
+create or replace function public.oye_admin_stats()
+returns jsonb
+language plpgsql stable security definer set search_path = public
+as $$
+declare
+  v_now timestamptz := now();
+  v_pupa jsonb := null;
+begin
+  -- oye_has_permission ya incluye al super admin. Una cuenta baneada
+  -- no ve estadísticas, aunque conserve permisos.
+  if auth.uid() is null
+     or not public.oye_has_permission('manage_users')
+     or public.oye_im_globally_banned() then
+    raise exception 'Solo el super admin o un admin con manage_users puede ver las estadísticas';
+  end if;
+
+  if to_regclass('public.oye_bot_answers') is not null then
+    execute 'select jsonb_build_object('
+         || '''total'', count(*), '
+         || '''enabled'', count(*) filter (where enabled)) '
+         || 'from public.oye_bot_answers'
+      into v_pupa;
+  end if;
+
+  return jsonb_build_object(
+    'generated_at', v_now,
+    -- Nuevo = creó su perfil hace 2 días o menos. Más de 2 = de la casa.
+    'totals', jsonb_build_object(
+      'users', (select count(*) from public.oye_profiles),
+      'new_users', (select count(*) from public.oye_profiles
+                    where created_at >= v_now - interval '2 days'),
+      'old_users', (select count(*) from public.oye_profiles
+                    where created_at < v_now - interval '2 days'),
+      -- En línea igual que la app: last_seen de hace menos de 150 segundos.
+      'online', (select count(*) from public.oye_profiles
+                 where last_seen > v_now - interval '150 seconds'),
+      'active_24h', (select count(*) from public.oye_profiles
+                     where last_seen >= v_now - interval '24 hours'),
+      'groups', (select count(*) from public.oye_conversations where type = 'group'),
+      'groups_public', (select count(*) from public.oye_conversations
+                        where type = 'group' and visibility = 'public'),
+      'groups_private', (select count(*) from public.oye_conversations
+                         where type = 'group' and visibility <> 'public'),
+      'direct_chats', (select count(*) from public.oye_conversations where type = 'direct'),
+      -- Mensajes sin contar los borrados. Solo el número, nunca el texto.
+      'messages', (select count(*) from public.oye_messages where deleted_at is null),
+      'messages_24h', (select count(*) from public.oye_messages
+                       where deleted_at is null and created_at >= v_now - interval '24 hours'),
+      'messages_7d', (select count(*) from public.oye_messages
+                      where deleted_at is null and created_at >= v_now - interval '7 days'),
+      'reactions', (select count(*) from public.oye_reactions),
+      'admins', (select count(*) from public.oye_admins),
+      'super_admins', (select count(*) from public.oye_admins where is_super),
+      'banned', (select count(*) from public.oye_user_restrictions where banned),
+      'muted', (select count(*) from public.oye_user_restrictions where muted),
+      'group_bans', (select count(*) from public.oye_group_bans),
+      'pupa_answers', v_pupa
+    ),
+    -- Perfiles creados por día, últimos 7 días (días de la base de datos).
+    'signups', (
+      select coalesce(jsonb_agg(jsonb_build_object('day', d.day, 'count', d.n) order by d.day), '[]'::jsonb)
+      from (
+        select g::date as day,
+               (select count(*) from public.oye_profiles p where p.created_at::date = g::date) as n
+        from generate_series(current_date - 6, current_date, interval '1 day') g
+      ) d
+    ),
+    -- Los 1000 perfiles más nuevos. Sin correos.
+    'users', (
+      select coalesce(jsonb_agg(u order by u.created_at desc), '[]'::jsonb)
+      from (
+        select p.id, p.display_name, p.username, p.avatar_url,
+               p.created_at, p.last_seen,
+               (a.user_id is not null) as is_admin,
+               coalesce(a.is_super, false) as is_super,
+               coalesce(r.banned, false) as banned,
+               coalesce(r.muted, false) as muted
+        from public.oye_profiles p
+        left join public.oye_admins a on a.user_id = p.id
+        left join public.oye_user_restrictions r on r.user_id = p.id
+        order by p.created_at desc
+        limit 1000
+      ) u
+    ),
+    'users_truncated', (select count(*) from public.oye_profiles) > 1000
+  );
+end;
+$$;
+
+revoke execute on function public.oye_admin_stats() from public, anon;
+grant execute on function public.oye_admin_stats() to authenticated;
+
 -- ---------------- Primer super admin (ejemplo, comentado) ----------------
 -- Nadie nace admin. Cuando la cuenta dueña ya exista en Supabase Auth,
 -- quita los guiones, pon su correo y corre solo esto una vez. No crea

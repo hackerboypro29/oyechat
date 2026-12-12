@@ -20,6 +20,8 @@ En español, modo oscuro por defecto (con modo claro), para PC y móvil.
 - Grupos **privados** (solo invitación) o **públicos** (cualquiera los encuentra y se une), con invitar, sacar, banear, silenciar, admins del grupo, bloquear el chat (solo admins escriben) y borrar el grupo
 - 👑 **Sistema admin completo**: super admin en rojo con corona dorada, admins en violeta, permisos por persona (sacar, banear, silenciar, borrar mensajes, manejar grupos/usuarios, dar admin), panel admin, baneo y silencio global — todo cumplido en la base de datos, no solo en la pantalla
 - Notificaciones del navegador mientras la página está abierta
+- 👮 **Pupa, el asistente de OyeChat**: responde preguntas de la página (llamadas, grupos, admins, Discord, contraseña, código) en español o inglés, también en la pantalla de entrar. No es una IA: usa respuestas escritas a mano, y el super admin o un admin con `manage_users` le puede enseñar respuestas nuevas desde el panel admin (tabla `oye_bot_answers`; las activadas son públicas)
+- 📊 **Estadísticas en el panel admin** (super admin o `manage_users`): personas, 🆕 nuevos (2 días o menos) y 🏠 de la casa (más de 2 días) con su lista y filtro, en línea, grupos públicos/privados, chats, mensajes en 24 h y 7 días, admins, baneados, respuestas de Pupa y gráfica de gente nueva. Solo números y perfiles, nunca el contenido de un mensaje ni correos
 - Seguridad en la base de datos (RLS): nadie puede leer chats donde no está
 
 ## Lo que NO tiene (a propósito, sin fakes)
@@ -112,6 +114,8 @@ El `.env` está en `.gitignore`, así que no se sube a GitHub.
 ```
 src/App.jsx            la app (auth, chats, grupos, ajustes)
 src/AdminTools.jsx     panel admin, permisos y coronas 👑
+src/PupaAssistant.jsx  Pupa 👮 y la sección de enseñarle
+src/pupaKnowledge.js   respuestas de fábrica y buscador de palabras
 src/CallManager.jsx    llamadas de audio/video 1 a 1
 src/supabaseClient.js  conexión a Supabase desde variables de entorno
 src/styles.css         diseño original, oscuro/claro
