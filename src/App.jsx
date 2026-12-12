@@ -574,9 +574,6 @@ export default function App() {
         <span className="rail-spacer" />
         <button title={theme === 'dark' ? 'Modo claro' : 'Modo oscuro'}
           onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? '☀️' : '🌙'}</button>
-        <button className="rail-me" title={`Mi Tarima · ${profile.display_name}`} onClick={() => goSocial('tarima')}>
-          <Avatar profile={profile} size={38} />
-        </button>
       </nav>
 
       <Social
