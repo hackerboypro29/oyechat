@@ -10,6 +10,9 @@ En español, modo oscuro por defecto (con modo claro), para PC y móvil.
 ## Lo que tiene
 
 - Cuentas con email y contraseña, perfil con foto, usuario y bio
+- 🌆 **La Esquina**, la parte de publicar, encima del chat: los mensajes públicos son **oyes** (hasta 1000 caracteres, foto de hasta 8 MB, encuesta de 2 a 4 opciones, emojis, @menciones y #temas con sugerencias mientras escribes), hilos de respuestas, **ecos** 🔁, citas, me gusta, vistas, guardados, enlace para compartir (`#oye=<id>`), editar, borrar, fijar y reportar. Pestañas **Para ti** (lo reciente + la conversación + tu gente, sin algoritmo secreto), **Siguiendo**, **Explorar** (buscar oyes, personas y temas) y **Tendencias**, en tiempo real
+- 🎤 **Mi Tarima**, tu perfil, el primer botón: portada, foto, bio, dónde estás, tu web, desde cuándo estás, cuentas de oyes/siguiendo/seguidores, pestañas Oyes/Respuestas/Fotos/Me gusta/Guardados, oye fijado, publicar y crear hashtags desde ahí mismo; la tarima de otra persona se sigue o se le manda un mensaje
+- 🏷️ **Hashtags propios**, con descripción, creados desde La Esquina o desde tu tarima (los acentos valen), cada uno con su página y gente que lo sigue · 🔔 **Avisos** con bolita de sin leer: menciones, respuestas, citas, ecos, me gusta y seguidores nuevos
 - Directorio de personas con búsqueda, chats 1 a 1 y grupos
 - Mensajes en tiempo real, "está escribiendo…", en línea / última vez, no leídos
 - Responder, editar y borrar tus mensajes, reacciones y emojis
@@ -30,6 +33,7 @@ En español, modo oscuro por defecto (con modo claro), para PC y móvil.
 - Notificaciones push con la página cerrada
 - Historias/stories ni cifrado de extremo a extremo
 - Carga los últimos 300 mensajes de cada chat y hasta 500 perfiles en el directorio
+- La Esquina carga los 500 oyes más recientes (con sus me gusta, ecos, temas y encuestas), hasta 500 temas y tus 100 avisos más recientes, y enseña 150 por lista; un hilo viejo abierto por su enlace se pide aparte. La cuenta de oyes de una tarima sí es exacta. Solo personas con cuenta ven la esquina, la gente bloqueada no aparece y un silenciado no publica. Sin videos, historias, oyes programados, historial de ediciones ni cuenta verificada de pago
 
 ---
 
@@ -113,6 +117,8 @@ El `.env` está en `.gitignore`, así que no se sube a GitHub.
 
 ```
 src/App.jsx            la app (auth, chats, grupos, ajustes)
+src/Social.jsx         La Esquina 🌆, Mi Tarima 🎤 y los Avisos 🔔
+src/socialUtils.js     leer #temas, @menciones y enlaces; feed y tendencias
 src/AdminTools.jsx     panel admin, permisos y coronas 👑
 src/PupaAssistant.jsx  Pupa 👮 y la sección de enseñarle
 src/pupaKnowledge.js   respuestas de fábrica y buscador de palabras

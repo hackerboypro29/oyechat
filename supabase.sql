@@ -1792,6 +1792,1131 @@ $$;
 revoke execute on function public.oye_admin_stats() from public, anon;
 grant execute on function public.oye_admin_stats() to authenticated;
 
+-- ============================================================
+-- OyeChat · La Esquina y Mi Tarima
+--
+-- La Esquina es el rincón público de OyeChat: ahí la gente suelta
+-- sus "oyes" (las publicaciones), les da "eco" a los oyes de otros
+-- (repetirlos para que suenen más lejos), responde, cita, vota en
+-- encuestas y sigue temas con #. Mi Tarima es la ficha de cada
+-- quien: portada, lugar, página web, oye fijado, seguidores y
+-- seguidos. Es un diseño propio de OyeChat, no una copia de otra red.
+--
+-- En el SQL completo va después del sistema de administración,
+-- porque usa oye_profiles, oye_relations,
+-- oye_has_permission, oye_im_globally_banned, oye_im_globally_muted
+-- y oye_require_active_user.
+-- Se puede ejecutar más de una vez sin borrar datos.
+--
+-- Reglas que se imponen en el servidor (RLS + triggers + RPC), no
+-- solo en la pantalla:
+--   · Todo lo social pide sesión; sin sesión no se lee nada de estas
+--     tablas. Solo las imágenes del bucket oye-social son públicas
+--     por su dirección, igual que los avatares.
+--   · Un bloqueo personal (oye_relations.blocked, en cualquier
+--     dirección) esconde los oyes de la otra persona e impide
+--     seguirla, darle me gusta, eco, votar, guardar, reportar o
+--     responderle. Un admin con delete_messages sí ve los oyes para
+--     moderar, pero el bloqueo igual le impide interactuar.
+--   · En las tablas sociales nuevas y en el bucket, una cuenta
+--     baneada no publica ni interactúa; la única escritura que
+--     conserva es marcar sus propios avisos como leídos o no leídos.
+--     Una silenciada no publica, no responde, no cita, no edita ni
+--     crea temas con #; sí puede dar me gusta y seguir gente.
+--   · Los # y las @ se leen del texto en el servidor, y los avisos
+--     los crean los triggers: nadie puede fabricar avisos ni temas
+--     escribiendo directo en las tablas.
+-- ============================================================
+
+create extension if not exists pgcrypto;
+
+-- ---------------- Mi Tarima: campos nuevos del perfil ----------------
+-- Portada, lugar y página web. La política que ya existe deja que
+-- cada quien edite solo su propio perfil, así que no hace falta más.
+
+alter table public.oye_profiles
+  add column if not exists banner_url text
+    check (banner_url is null or char_length(banner_url) <= 1000),
+  add column if not exists location text not null default ''
+    check (char_length(location) <= 80),
+  add column if not exists website text not null default ''
+    check (char_length(website) <= 200
+           and (website = '' or website ~ '^https?://[^[:space:]]+$'));
+
+-- Encuesta válida: ninguna opción, o de 2 a 4 opciones con texto.
+-- Va en una función porque un check no puede mirar dentro del arreglo.
+create or replace function public.oye_valid_poll_options(p_options text[])
+returns boolean
+language sql immutable set search_path = public
+as $$
+  select p_options is not null
+     and coalesce(array_ndims(p_options), 1) = 1
+     and cardinality(p_options) in (0, 2, 3, 4)
+     and not exists (
+       select 1 from unnest(p_options) as o(v)
+       where v is null or char_length(trim(v)) not between 1 and 120
+     );
+$$;
+
+-- ---------------- Tablas de La Esquina ----------------
+
+-- Los oyes. Un oye puede llevar texto, una imagen, una encuesta, o
+-- ser respuesta de otro o cita de otro (no las dos cosas a la vez).
+-- Borrar es suave (deleted_at): la fila queda para que las respuestas
+-- no pierdan su hilo, pero el contenido se limpia y deja de verse.
+create table if not exists public.oye_posts (
+  id uuid primary key default gen_random_uuid(),
+  author_id uuid not null references public.oye_profiles(id) on delete cascade,
+  body text not null default '' check (char_length(body) <= 1000),
+  image_path text check (image_path is null or char_length(image_path) <= 500),
+  reply_to uuid references public.oye_posts(id) on delete set null,
+  quote_of uuid references public.oye_posts(id) on delete set null,
+  poll_options text[] not null default '{}'
+    check (public.oye_valid_poll_options(poll_options)),
+  poll_ends_at timestamptz,
+  views bigint not null default 0 check (views >= 0),
+  pinned boolean not null default false,
+  edited_at timestamptz,
+  deleted_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  check (char_length(trim(body)) > 0
+         or image_path is not null
+         or cardinality(poll_options) > 0
+         or deleted_at is not null),
+  check (reply_to is null or quote_of is null),
+  check (reply_to is null or reply_to <> id),
+  check (quote_of is null or quote_of <> id)
+);
+
+create table if not exists public.oye_post_likes (
+  post_id uuid not null references public.oye_posts(id) on delete cascade,
+  user_id uuid not null references public.oye_profiles(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (post_id, user_id)
+);
+
+-- Los ecos: repetir el oye de otro para que suene en tu tarima.
+create table if not exists public.oye_post_reposts (
+  post_id uuid not null references public.oye_posts(id) on delete cascade,
+  user_id uuid not null references public.oye_profiles(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (post_id, user_id)
+);
+
+-- Guardados: privados, solo los ve su dueño.
+create table if not exists public.oye_post_bookmarks (
+  post_id uuid not null references public.oye_posts(id) on delete cascade,
+  user_id uuid not null references public.oye_profiles(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (post_id, user_id)
+);
+
+create table if not exists public.oye_follows (
+  follower_id uuid not null references public.oye_profiles(id) on delete cascade,
+  following_id uuid not null references public.oye_profiles(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (follower_id, following_id),
+  check (follower_id <> following_id)
+);
+
+-- Temas con #. La llave va en minúsculas y sin el #; display guarda
+-- cómo se escribió la primera vez (con sus mayúsculas y acentos).
+create table if not exists public.oye_hashtags (
+  tag text primary key
+    check (tag ~ '^[a-z0-9_áéíóúüñ]{2,40}$'),
+  display text not null
+    check (display ~ '^[A-Za-z0-9_ÁÉÍÓÚÜÑáéíóúüñ]{2,40}$'),
+  description text not null default '' check (char_length(description) <= 240),
+  created_by uuid references public.oye_profiles(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.oye_post_hashtags (
+  post_id uuid not null references public.oye_posts(id) on delete cascade,
+  tag text not null references public.oye_hashtags(tag) on delete cascade,
+  primary key (post_id, tag)
+);
+
+create table if not exists public.oye_hashtag_follows (
+  user_id uuid not null references public.oye_profiles(id) on delete cascade,
+  tag text not null references public.oye_hashtags(tag) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (user_id, tag)
+);
+
+create table if not exists public.oye_post_mentions (
+  post_id uuid not null references public.oye_posts(id) on delete cascade,
+  user_id uuid not null references public.oye_profiles(id) on delete cascade,
+  primary key (post_id, user_id)
+);
+
+-- Un voto por persona y encuesta; option_index empieza en 0, como en
+-- la app. El voto de cada quien es privado: los totales salen por el
+-- RPC oye_poll_counts, sin decir quién votó qué.
+create table if not exists public.oye_poll_votes (
+  post_id uuid not null references public.oye_posts(id) on delete cascade,
+  user_id uuid not null references public.oye_profiles(id) on delete cascade,
+  option_index integer not null check (option_index between 0 and 3),
+  created_at timestamptz not null default now(),
+  primary key (post_id, user_id)
+);
+
+-- Avisos. Solo los escriben los triggers del servidor.
+create table if not exists public.oye_notifications (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.oye_profiles(id) on delete cascade,
+  actor_id uuid not null references public.oye_profiles(id) on delete cascade,
+  type text not null
+    check (type in ('mention','like','reply','quote','repost','follow')),
+  post_id uuid references public.oye_posts(id) on delete cascade,
+  tag text references public.oye_hashtags(tag) on delete set null,
+  read_at timestamptz,
+  created_at timestamptz not null default now(),
+  check (user_id <> actor_id)
+);
+
+-- Sin avisos repetidos: dar me gusta, quitarlo y volverlo a dar no
+-- vuelve a avisar, y seguir / dejar de seguir tampoco hace ruido.
+create unique index if not exists oye_notifications_post_unique_idx
+  on public.oye_notifications (user_id, actor_id, type, post_id)
+  where post_id is not null;
+create unique index if not exists oye_notifications_follow_unique_idx
+  on public.oye_notifications (user_id, actor_id, type)
+  where type = 'follow';
+
+-- Reportes para los admins: uno por persona y oye.
+create table if not exists public.oye_post_reports (
+  post_id uuid not null references public.oye_posts(id) on delete cascade,
+  reporter_id uuid not null references public.oye_profiles(id) on delete cascade,
+  reason text not null default '' check (char_length(reason) <= 300),
+  created_at timestamptz not null default now(),
+  primary key (post_id, reporter_id)
+);
+
+-- Un solo oye fijado por tarima, impuesto por la base de datos.
+create unique index if not exists oye_posts_one_pinned_idx
+  on public.oye_posts (author_id)
+  where pinned and deleted_at is null;
+
+create index if not exists oye_posts_created_idx
+  on public.oye_posts (created_at desc) where deleted_at is null;
+create index if not exists oye_posts_author_created_idx
+  on public.oye_posts (author_id, created_at desc);
+create index if not exists oye_posts_reply_to_idx
+  on public.oye_posts (reply_to, created_at) where reply_to is not null;
+create index if not exists oye_posts_quote_of_idx
+  on public.oye_posts (quote_of) where quote_of is not null;
+create index if not exists oye_post_likes_user_idx
+  on public.oye_post_likes (user_id, created_at desc);
+create index if not exists oye_post_reposts_user_idx
+  on public.oye_post_reposts (user_id, created_at desc);
+create index if not exists oye_post_bookmarks_user_idx
+  on public.oye_post_bookmarks (user_id, created_at desc);
+create index if not exists oye_follows_following_idx
+  on public.oye_follows (following_id);
+create index if not exists oye_post_hashtags_tag_idx
+  on public.oye_post_hashtags (tag);
+create index if not exists oye_hashtag_follows_tag_idx
+  on public.oye_hashtag_follows (tag);
+create index if not exists oye_post_mentions_user_idx
+  on public.oye_post_mentions (user_id);
+create index if not exists oye_notifications_user_created_idx
+  on public.oye_notifications (user_id, created_at desc);
+create index if not exists oye_post_reports_post_idx
+  on public.oye_post_reports (post_id);
+
+-- ---------------- Funciones de ayuda ----------------
+-- security definer igual que las del SQL principal: leen sin pasar
+-- otra vez por RLS, así no hay recursión. La que mira bloqueos entre
+-- dos personas es interna (nadie con sesión la puede llamar, para que
+-- no sirva para espiar quién bloqueó a quién); las que usa el RLS
+-- solo miran al usuario que llama.
+
+create or replace function public.oye_pair_blocked(p_a uuid, p_b uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select p_a is not null and p_b is not null and p_a <> p_b and exists (
+    select 1 from public.oye_relations r
+    where r.blocked
+      and ((r.user_id = p_a and r.other_id = p_b)
+        or (r.user_id = p_b and r.other_id = p_a))
+  );
+$$;
+
+create or replace function public.oye_blocked_with_me(p_other uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select public.oye_pair_blocked(auth.uid(), p_other);
+$$;
+
+-- Ver un oye: existe, no está borrado, y no hay bloqueo con su autor.
+-- Un admin con delete_messages (el super incluido) también lo ve,
+-- para poder moderarlo aunque haya bloqueo.
+create or replace function public.oye_can_see_post(p_post uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select auth.uid() is not null and exists (
+    select 1 from public.oye_posts p
+    where p.id = p_post
+      and p.deleted_at is null
+      and (p.author_id = auth.uid()
+           or not public.oye_pair_blocked(auth.uid(), p.author_id)
+           or public.oye_has_permission('delete_messages'))
+  );
+$$;
+
+-- Interactuar (me gusta, eco, guardar, responder, citar, votar) es
+-- más estricto: el permiso de admin no salta un bloqueo personal.
+create or replace function public.oye_can_interact_post(p_post uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select auth.uid() is not null and exists (
+    select 1 from public.oye_posts p
+    where p.id = p_post
+      and p.deleted_at is null
+      and (p.author_id = auth.uid()
+           or not public.oye_pair_blocked(auth.uid(), p.author_id))
+  );
+$$;
+
+-- Reportar: un oye con el que puedo interactuar, y que no sea mío.
+create or replace function public.oye_can_report_post(p_post uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.oye_posts p
+    where p.id = p_post and p.author_id <> auth.uid()
+  ) and public.oye_can_interact_post(p_post);
+$$;
+
+-- Votar: la encuesta existe, la opción está dentro, no ha cerrado
+-- (sin fecha de cierre = abierta) y el oye no está escondido para mí.
+create or replace function public.oye_can_vote(p_post uuid, p_option integer)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.oye_posts p
+    where p.id = p_post
+      and cardinality(p.poll_options) between 2 and 4
+      and p_option between 0 and cardinality(p.poll_options) - 1
+      and (p.poll_ends_at is null or p.poll_ends_at > now())
+  ) and public.oye_can_interact_post(p_post);
+$$;
+
+-- Crea un aviso si toca: nunca a uno mismo, nunca entre bloqueados,
+-- y nunca repetido (los índices únicos de arriba hacen el resto).
+-- Interna: solo la llaman los triggers del servidor.
+create or replace function public.oye_notify(
+  p_user uuid, p_actor uuid, p_type text, p_post uuid default null)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+begin
+  if p_user is null or p_actor is null or p_user = p_actor then return; end if;
+  if public.oye_pair_blocked(p_user, p_actor) then return; end if;
+  if not exists (select 1 from public.oye_profiles where id = p_user) then return; end if;
+  if not exists (select 1 from public.oye_profiles where id = p_actor) then return; end if;
+
+  if p_post is not null then
+    insert into public.oye_notifications (user_id, actor_id, type, post_id)
+    values (p_user, p_actor, p_type, p_post)
+    on conflict (user_id, actor_id, type, post_id) where post_id is not null
+    do nothing;
+  else
+    insert into public.oye_notifications (user_id, actor_id, type, post_id)
+    values (p_user, p_actor, p_type, null)
+    on conflict (user_id, actor_id, type) where type = 'follow'
+    do nothing;
+  end if;
+end;
+$$;
+
+-- ---------------- RPC de La Esquina ----------------
+
+-- Crear un tema con # a propósito (desde la tarima o al publicar).
+-- Quita el #, pasa a minúsculas y valida. Si el tema ya existe,
+-- devuelve su llave sin tocar lo que ya había (ni la descripción).
+create or replace function public.oye_create_hashtag(
+  p_tag text, p_description text default '')
+returns text
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_me uuid;
+  v_display text;
+  v_tag text;
+begin
+  v_me := public.oye_require_active_user();
+  if public.oye_im_globally_muted() then
+    raise exception 'Estás silenciado por un administrador';
+  end if;
+  if not exists (select 1 from public.oye_profiles where id = v_me) then
+    raise exception 'Primero crea tu perfil';
+  end if;
+
+  v_display := regexp_replace(trim(coalesce(p_tag, '')), '^#+', '');
+  v_tag := lower(v_display);
+  if v_tag !~ '^[a-z0-9_áéíóúüñ]{2,40}$' then
+    raise exception 'El tema debe tener de 2 a 40 letras, números o guiones bajos, sin espacios';
+  end if;
+  if char_length(coalesce(p_description, '')) > 240 then
+    raise exception 'La descripción del tema es demasiado larga';
+  end if;
+
+  insert into public.oye_hashtags (tag, display, description, created_by)
+  values (v_tag, v_display, trim(coalesce(p_description, '')), v_me)
+  on conflict (tag) do nothing;
+
+  return v_tag;
+end;
+$$;
+
+-- Fijar un oye propio en lo alto de mi tarima (o soltarlo). Solo oyes
+-- propios que no sean respuesta, y uno solo: fijar otro suelta el
+-- anterior.
+create or replace function public.oye_pin_post(p_post uuid, p_pinned boolean)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_me uuid;
+  v_post public.oye_posts%rowtype;
+begin
+  v_me := public.oye_require_active_user();
+
+  select * into v_post from public.oye_posts where id = p_post;
+  if not found or v_post.deleted_at is not null or v_post.author_id <> v_me then
+    raise exception 'Ese oye no es tuyo o ya no está';
+  end if;
+  if coalesce(p_pinned, false) and v_post.reply_to is not null then
+    raise exception 'Una respuesta no se puede fijar en la tarima';
+  end if;
+
+  if coalesce(p_pinned, false) then
+    update public.oye_posts
+    set pinned = false, updated_at = now()
+    where author_id = v_me and pinned and id <> p_post;
+    update public.oye_posts
+    set pinned = true, updated_at = now()
+    where id = p_post;
+  else
+    update public.oye_posts
+    set pinned = false, updated_at = now()
+    where id = p_post;
+  end if;
+end;
+$$;
+
+-- Borrar un oye: el propio, o cualquiera si tengo delete_messages.
+-- Borrado suave: se limpia texto, imagen y encuesta, se suelta de la
+-- tarima y se cortan sus temas y menciones. Los avisos que ya salieron
+-- quedan, pero el oye deja de verse; los reportes quedan para los
+-- admins. Borrar dos veces no da error.
+create or replace function public.oye_delete_post(p_post uuid)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_me uuid;
+  v_post public.oye_posts%rowtype;
+begin
+  v_me := public.oye_require_active_user();
+
+  select * into v_post from public.oye_posts where id = p_post;
+  if not found then
+    raise exception 'Ese oye ya no está';
+  end if;
+  if v_post.author_id <> v_me
+     and not public.oye_has_permission('delete_messages') then
+    raise exception 'No puedes borrar el oye de otra persona';
+  end if;
+  if v_post.deleted_at is not null then return; end if;
+
+  update public.oye_posts
+  set body = '',
+      image_path = null,
+      poll_options = '{}',
+      poll_ends_at = null,
+      pinned = false,
+      deleted_at = now(),
+      updated_at = now()
+  where id = p_post;
+
+  -- El trigger del texto ya los cortó al quedar vacío; esto es el
+  -- cinturón además de los tirantes.
+  delete from public.oye_post_hashtags where post_id = p_post;
+  delete from public.oye_post_mentions where post_id = p_post;
+end;
+$$;
+
+-- Sumar vistas a los oyes que se acaban de enseñar. Solo oyes de
+-- otros, visibles para mí y sin repetir; como mucho 200 por llamada,
+-- para que nadie infle contadores a lo bruto. Es un contador sencillo:
+-- recargar la página puede volver a contar.
+create or replace function public.oye_count_post_views(p_posts uuid[])
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_me uuid;
+begin
+  v_me := public.oye_require_active_user();
+
+  update public.oye_posts p
+  set views = p.views + 1
+  where p.id in (
+          select distinct u.id
+          from unnest(coalesce(p_posts, '{}'::uuid[])) as u(id)
+          where u.id is not null
+          limit 200
+        )
+    and p.author_id <> v_me
+    and p.deleted_at is null
+    and not public.oye_pair_blocked(v_me, p.author_id);
+end;
+$$;
+
+-- Totales de encuestas sin revelar quién votó qué. Solo de oyes que
+-- quien llama puede ver; como mucho 500 por llamada.
+create or replace function public.oye_poll_counts(p_posts uuid[])
+returns table(post_id uuid, option_index integer, votes bigint)
+language plpgsql stable security definer set search_path = public
+as $$
+begin
+  if auth.uid() is null then raise exception 'No has iniciado sesión'; end if;
+
+  return query
+  select v.post_id, v.option_index, count(*)::bigint
+  from public.oye_poll_votes v
+  where v.post_id in (
+          select distinct u.id
+          from unnest(coalesce(p_posts, '{}'::uuid[])) as u(id)
+          where u.id is not null
+          limit 500
+        )
+    and public.oye_can_see_post(v.post_id)
+  group by v.post_id, v.option_index;
+end;
+$$;
+
+-- ---------------- Triggers ----------------
+
+-- Al publicar directo desde la app, el servidor pone las fechas y los
+-- contadores: nadie nace fijado, con vistas, editado, borrado ni con
+-- fecha del futuro para quedarse arriba. Los RPC de arriba corren
+-- como el dueño (security definer), no como 'authenticated', así que
+-- esta protección no les estorba; es el mismo truco que ya usa
+-- oye_protect_conversation.
+create or replace function public.oye_prepare_post()
+returns trigger
+language plpgsql set search_path = public
+as $$
+begin
+  if current_user = 'authenticated' then
+    new.views := 0;
+    new.pinned := false;
+    new.edited_at := null;
+    new.deleted_at := null;
+    new.created_at := now();
+    new.updated_at := now();
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists oye_posts_prepare on public.oye_posts;
+create trigger oye_posts_prepare
+  before insert on public.oye_posts
+  for each row execute function public.oye_prepare_post();
+
+-- Editar directo solo cambia el texto. Todo lo demás (autor, imagen,
+-- encuesta, hilo, vistas, fijado, borrado, fechas) vuelve a como
+-- estaba, así nadie se sube las vistas ni se fija un oye editando.
+-- Fijar, borrar y contar vistas van por los RPC security definer, que
+-- no corren como 'authenticated' y por eso sí pueden; no hay ninguna
+-- llave ni ajuste que la app pueda encender para saltarse esto.
+create or replace function public.oye_protect_post()
+returns trigger
+language plpgsql set search_path = public
+as $$
+begin
+  new.id := old.id;
+  new.author_id := old.author_id;
+  new.created_at := old.created_at;
+  if current_user = 'authenticated' then
+    new.image_path := old.image_path;
+    new.reply_to := old.reply_to;
+    new.quote_of := old.quote_of;
+    new.poll_options := old.poll_options;
+    new.poll_ends_at := old.poll_ends_at;
+    new.views := old.views;
+    new.pinned := old.pinned;
+    new.deleted_at := old.deleted_at;
+    if new.body is distinct from old.body then
+      new.edited_at := now();
+      new.updated_at := now();
+    else
+      new.edited_at := old.edited_at;
+      new.updated_at := old.updated_at;
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists oye_posts_protect on public.oye_posts;
+create trigger oye_posts_protect
+  before update on public.oye_posts
+  for each row execute function public.oye_protect_post();
+
+-- Lee los # y las @ del texto cada vez que un oye nace o cambia su
+-- texto, y al nacer manda los avisos. Editar no vuelve a avisar (así
+-- nadie hace ruido editando), y borrar deja el texto vacío, con lo
+-- que los temas y menciones se cortan solos.
+--
+-- El # o la @ no pueden venir pegados a una letra, un número, otro #
+-- u otra @ (un correo no es una mención). Se captura la palabra
+-- entera y luego se mide, para no recortar un tema demasiado largo y
+-- convertirlo en otro. Temas: 2 a 40 con acentos y ñ, hasta 20 por
+-- oye. Menciones: nombres de usuario de 3 a 30, sin importar
+-- mayúsculas, hasta 30 por oye.
+create or replace function public.oye_sync_post_links()
+returns trigger
+language plpgsql security definer set search_path = public
+as $$
+declare
+  r record;
+  v_target_author uuid;
+  v_user uuid;
+begin
+  delete from public.oye_post_hashtags where post_id = new.id;
+  delete from public.oye_post_mentions where post_id = new.id;
+
+  if new.deleted_at is null then
+    -- Temas con #: el que no exista se registra solo, creado por el
+    -- autor y con la forma en que lo escribió.
+    for r in
+      select tag, display from (
+        select distinct on (lower(m[1]))
+               lower(m[1]) as tag, m[1] as display, ord
+        from regexp_matches(
+               coalesce(new.body, ''),
+               '(?:^|[^A-Za-z0-9_#@ÁÉÍÓÚÜÑáéíóúüñ])#([A-Za-z0-9_ÁÉÍÓÚÜÑáéíóúüñ]+)',
+               'g') with ordinality as t(m, ord)
+        where char_length(m[1]) between 2 and 40
+        order by lower(m[1]), ord
+      ) temas
+      order by ord
+      limit 20
+    loop
+      insert into public.oye_hashtags (tag, display, created_by)
+      values (r.tag, r.display, new.author_id)
+      on conflict (tag) do nothing;
+      insert into public.oye_post_hashtags (post_id, tag)
+      values (new.id, r.tag)
+      on conflict do nothing;
+    end loop;
+
+    -- Menciones con @: solo gente que de verdad existe.
+    insert into public.oye_post_mentions (post_id, user_id)
+    select new.id, p.id
+    from (
+      select distinct on (lower(m[1])) lower(m[1]) as nombre, ord
+      from regexp_matches(
+             coalesce(new.body, ''),
+             '(?:^|[^A-Za-z0-9_#@ÁÉÍÓÚÜÑáéíóúüñ])@([A-Za-z0-9_]+)',
+             'g') with ordinality as t(m, ord)
+      where char_length(m[1]) between 3 and 30
+      order by lower(m[1]), ord
+    ) nombres
+    join public.oye_profiles p on lower(p.username) = nombres.nombre
+    order by nombres.ord
+    limit 30
+    on conflict do nothing;
+  end if;
+
+  -- Avisos solo al nacer. Si es respuesta o cita, su autor recibe ese
+  -- aviso y no además el de mención por el mismo oye.
+  if tg_op = 'INSERT' and new.deleted_at is null then
+    if new.reply_to is not null then
+      select author_id into v_target_author
+      from public.oye_posts where id = new.reply_to;
+      perform public.oye_notify(v_target_author, new.author_id, 'reply', new.id);
+    elsif new.quote_of is not null then
+      select author_id into v_target_author
+      from public.oye_posts where id = new.quote_of;
+      perform public.oye_notify(v_target_author, new.author_id, 'quote', new.id);
+    end if;
+
+    for v_user in
+      select user_id from public.oye_post_mentions where post_id = new.id
+    loop
+      if v_target_author is null or v_user <> v_target_author then
+        perform public.oye_notify(v_user, new.author_id, 'mention', new.id);
+      end if;
+    end loop;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists oye_posts_sync_links on public.oye_posts;
+create trigger oye_posts_sync_links
+  after insert or update of body on public.oye_posts
+  for each row execute function public.oye_sync_post_links();
+
+-- Avisos de me gusta y de eco.
+create or replace function public.oye_notify_post_reaction()
+returns trigger
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_author uuid;
+begin
+  select author_id into v_author from public.oye_posts where id = new.post_id;
+  perform public.oye_notify(v_author, new.user_id, tg_argv[0], new.post_id);
+  return new;
+end;
+$$;
+
+drop trigger if exists oye_post_likes_notify on public.oye_post_likes;
+create trigger oye_post_likes_notify
+  after insert on public.oye_post_likes
+  for each row execute function public.oye_notify_post_reaction('like');
+
+drop trigger if exists oye_post_reposts_notify on public.oye_post_reposts;
+create trigger oye_post_reposts_notify
+  after insert on public.oye_post_reposts
+  for each row execute function public.oye_notify_post_reaction('repost');
+
+-- Aviso de seguidor nuevo.
+create or replace function public.oye_notify_follow()
+returns trigger
+language plpgsql security definer set search_path = public
+as $$
+begin
+  perform public.oye_notify(new.following_id, new.follower_id, 'follow', null);
+  return new;
+end;
+$$;
+
+drop trigger if exists oye_follows_notify on public.oye_follows;
+create trigger oye_follows_notify
+  after insert on public.oye_follows
+  for each row execute function public.oye_notify_follow();
+
+-- Un aviso directo solo se puede marcar leído (o no leído): el resto
+-- de la fila vuelve a como estaba.
+create or replace function public.oye_protect_notification()
+returns trigger
+language plpgsql set search_path = public
+as $$
+begin
+  new.id := old.id;
+  new.user_id := old.user_id;
+  new.actor_id := old.actor_id;
+  new.type := old.type;
+  new.post_id := old.post_id;
+  new.tag := old.tag;
+  new.created_at := old.created_at;
+  return new;
+end;
+$$;
+
+drop trigger if exists oye_notifications_protect on public.oye_notifications;
+create trigger oye_notifications_protect
+  before update on public.oye_notifications
+  for each row execute function public.oye_protect_notification();
+
+-- ---------------- Seguridad (RLS) ----------------
+
+alter table public.oye_posts           enable row level security;
+alter table public.oye_post_likes      enable row level security;
+alter table public.oye_post_reposts    enable row level security;
+alter table public.oye_post_bookmarks  enable row level security;
+alter table public.oye_follows         enable row level security;
+alter table public.oye_hashtags        enable row level security;
+alter table public.oye_post_hashtags   enable row level security;
+alter table public.oye_hashtag_follows enable row level security;
+alter table public.oye_post_mentions   enable row level security;
+alter table public.oye_poll_votes      enable row level security;
+alter table public.oye_notifications   enable row level security;
+alter table public.oye_post_reports    enable row level security;
+
+-- Permisos de tabla para la API (sin esto: "permission denied").
+-- Sin sesión no hay nada; los temas, menciones y avisos no se
+-- escriben directo (triggers y RPC), y un oye no se borra directo.
+revoke all on public.oye_posts, public.oye_post_likes,
+  public.oye_post_reposts, public.oye_post_bookmarks, public.oye_follows,
+  public.oye_hashtags, public.oye_post_hashtags,
+  public.oye_hashtag_follows, public.oye_post_mentions,
+  public.oye_poll_votes, public.oye_notifications,
+  public.oye_post_reports from public, anon, authenticated;
+grant select, insert, update on public.oye_posts to authenticated;
+grant select, insert, delete on public.oye_post_likes to authenticated;
+grant select, insert, delete on public.oye_post_reposts to authenticated;
+grant select, insert, delete on public.oye_post_bookmarks to authenticated;
+grant select, insert, delete on public.oye_follows to authenticated;
+grant select on public.oye_hashtags to authenticated;
+grant select on public.oye_post_hashtags to authenticated;
+grant select, insert, delete on public.oye_hashtag_follows to authenticated;
+grant select on public.oye_post_mentions to authenticated;
+grant select, insert, update, delete on public.oye_poll_votes to authenticated;
+grant select, update on public.oye_notifications to authenticated;
+grant select, insert, update, delete on public.oye_post_reports to authenticated;
+grant all on public.oye_posts, public.oye_post_likes,
+  public.oye_post_reposts, public.oye_post_bookmarks, public.oye_follows,
+  public.oye_hashtags, public.oye_post_hashtags,
+  public.oye_hashtag_follows, public.oye_post_mentions,
+  public.oye_poll_votes, public.oye_notifications,
+  public.oye_post_reports to service_role;
+
+-- Oyes: los ve quien tiene sesión, menos los borrados y los de gente
+-- bloqueada conmigo (delete_messages sí, para moderar). Va escrita
+-- sobre la propia fila y no con oye_can_see_post(id) a propósito:
+-- una función que vuelve a mirar esta tabla no ve el oye que se
+-- acaba de insertar en la misma orden, y publicar pidiendo la fila
+-- de vuelta (lo que hace la API) fallaría.
+drop policy if exists oye_posts_select on public.oye_posts;
+create policy oye_posts_select on public.oye_posts
+  for select to authenticated
+  using (deleted_at is null
+         and (author_id = auth.uid()
+              or not public.oye_blocked_with_me(author_id)
+              or public.oye_has_permission('delete_messages')));
+
+-- Publicar: solo lo mío, sin baneo ni silencio, la imagen en mi
+-- propia carpeta, y la respuesta o cita apuntando a un oye con el
+-- que de verdad puedo interactuar.
+drop policy if exists oye_posts_insert on public.oye_posts;
+create policy oye_posts_insert on public.oye_posts
+  for insert to authenticated
+  with check (
+    author_id = auth.uid()
+    and not public.oye_im_globally_banned()
+    and not public.oye_im_globally_muted()
+    and (image_path is null
+         or (image_path like auth.uid()::text || '/%'
+             and image_path not like '%..%'))
+    and (reply_to is null or public.oye_can_interact_post(reply_to))
+    and (quote_of is null or public.oye_can_interact_post(quote_of))
+  );
+
+-- Editar: solo lo mío que sigue en pie, sin baneo ni silencio (un
+-- silenciado no edita para saltarse el silencio). El trigger deja
+-- cambiar únicamente el texto.
+drop policy if exists oye_posts_update on public.oye_posts;
+create policy oye_posts_update on public.oye_posts
+  for update to authenticated
+  using (author_id = auth.uid()
+         and deleted_at is null
+         and not public.oye_im_globally_banned()
+         and not public.oye_im_globally_muted())
+  with check (author_id = auth.uid()
+              and not public.oye_im_globally_banned()
+              and not public.oye_im_globally_muted());
+
+-- Me gusta y ecos: se ven los de oyes visibles, menos los de gente
+-- bloqueada conmigo. Quitar lo mío se puede aunque el oye ya no se
+-- vea, para no quedar atado a algo escondido.
+drop policy if exists oye_post_likes_select on public.oye_post_likes;
+create policy oye_post_likes_select on public.oye_post_likes
+  for select to authenticated
+  using (public.oye_can_see_post(post_id)
+         and (user_id = auth.uid() or not public.oye_blocked_with_me(user_id)));
+
+drop policy if exists oye_post_likes_insert on public.oye_post_likes;
+create policy oye_post_likes_insert on public.oye_post_likes
+  for insert to authenticated
+  with check (user_id = auth.uid()
+              and not public.oye_im_globally_banned()
+              and public.oye_can_interact_post(post_id));
+
+drop policy if exists oye_post_likes_delete on public.oye_post_likes;
+create policy oye_post_likes_delete on public.oye_post_likes
+  for delete to authenticated
+  using (user_id = auth.uid() and not public.oye_im_globally_banned());
+
+drop policy if exists oye_post_reposts_select on public.oye_post_reposts;
+create policy oye_post_reposts_select on public.oye_post_reposts
+  for select to authenticated
+  using (public.oye_can_see_post(post_id)
+         and (user_id = auth.uid() or not public.oye_blocked_with_me(user_id)));
+
+drop policy if exists oye_post_reposts_insert on public.oye_post_reposts;
+create policy oye_post_reposts_insert on public.oye_post_reposts
+  for insert to authenticated
+  with check (user_id = auth.uid()
+              and not public.oye_im_globally_banned()
+              and public.oye_can_interact_post(post_id));
+
+drop policy if exists oye_post_reposts_delete on public.oye_post_reposts;
+create policy oye_post_reposts_delete on public.oye_post_reposts
+  for delete to authenticated
+  using (user_id = auth.uid() and not public.oye_im_globally_banned());
+
+-- Guardados: privados de verdad, solo su dueño.
+drop policy if exists oye_post_bookmarks_select on public.oye_post_bookmarks;
+create policy oye_post_bookmarks_select on public.oye_post_bookmarks
+  for select to authenticated
+  using (user_id = auth.uid());
+
+drop policy if exists oye_post_bookmarks_insert on public.oye_post_bookmarks;
+create policy oye_post_bookmarks_insert on public.oye_post_bookmarks
+  for insert to authenticated
+  with check (user_id = auth.uid()
+              and not public.oye_im_globally_banned()
+              and public.oye_can_interact_post(post_id));
+
+drop policy if exists oye_post_bookmarks_delete on public.oye_post_bookmarks;
+create policy oye_post_bookmarks_delete on public.oye_post_bookmarks
+  for delete to authenticated
+  using (user_id = auth.uid() and not public.oye_im_globally_banned());
+
+-- Seguidores y seguidos: públicos para quien tiene sesión (las
+-- tarimas enseñan los números). Seguir pide que no haya bloqueo.
+drop policy if exists oye_follows_select on public.oye_follows;
+create policy oye_follows_select on public.oye_follows
+  for select to authenticated using (true);
+
+drop policy if exists oye_follows_insert on public.oye_follows;
+create policy oye_follows_insert on public.oye_follows
+  for insert to authenticated
+  with check (follower_id = auth.uid()
+              and not public.oye_im_globally_banned()
+              and not public.oye_blocked_with_me(following_id));
+
+drop policy if exists oye_follows_delete on public.oye_follows;
+create policy oye_follows_delete on public.oye_follows
+  for delete to authenticated
+  using (follower_id = auth.uid() and not public.oye_im_globally_banned());
+
+-- Temas: los lee quien tiene sesión; nacen por RPC o al publicar.
+drop policy if exists oye_hashtags_select on public.oye_hashtags;
+create policy oye_hashtags_select on public.oye_hashtags
+  for select to authenticated using (true);
+
+drop policy if exists oye_post_hashtags_select on public.oye_post_hashtags;
+create policy oye_post_hashtags_select on public.oye_post_hashtags
+  for select to authenticated
+  using (public.oye_can_see_post(post_id));
+
+-- Temas que sigue cada quien: visibles con sesión (los números de un
+-- tema los necesitan); cada quien cambia solo los suyos.
+drop policy if exists oye_hashtag_follows_select on public.oye_hashtag_follows;
+create policy oye_hashtag_follows_select on public.oye_hashtag_follows
+  for select to authenticated using (true);
+
+drop policy if exists oye_hashtag_follows_insert on public.oye_hashtag_follows;
+create policy oye_hashtag_follows_insert on public.oye_hashtag_follows
+  for insert to authenticated
+  with check (user_id = auth.uid() and not public.oye_im_globally_banned());
+
+drop policy if exists oye_hashtag_follows_delete on public.oye_hashtag_follows;
+create policy oye_hashtag_follows_delete on public.oye_hashtag_follows
+  for delete to authenticated
+  using (user_id = auth.uid() and not public.oye_im_globally_banned());
+
+drop policy if exists oye_post_mentions_select on public.oye_post_mentions;
+create policy oye_post_mentions_select on public.oye_post_mentions
+  for select to authenticated
+  using (public.oye_can_see_post(post_id));
+
+-- Votos: cada quien ve solo el suyo (los totales van por RPC). Votar
+-- y cambiar el voto piden encuesta abierta y opción válida; también
+-- sirve si la app guarda el voto con upsert.
+drop policy if exists oye_poll_votes_select on public.oye_poll_votes;
+create policy oye_poll_votes_select on public.oye_poll_votes
+  for select to authenticated
+  using (user_id = auth.uid());
+
+drop policy if exists oye_poll_votes_insert on public.oye_poll_votes;
+create policy oye_poll_votes_insert on public.oye_poll_votes
+  for insert to authenticated
+  with check (user_id = auth.uid()
+              and not public.oye_im_globally_banned()
+              and public.oye_can_vote(post_id, option_index));
+
+drop policy if exists oye_poll_votes_update on public.oye_poll_votes;
+create policy oye_poll_votes_update on public.oye_poll_votes
+  for update to authenticated
+  using (user_id = auth.uid() and not public.oye_im_globally_banned())
+  with check (user_id = auth.uid()
+              and not public.oye_im_globally_banned()
+              and public.oye_can_vote(post_id, option_index));
+
+drop policy if exists oye_poll_votes_delete on public.oye_poll_votes;
+create policy oye_poll_votes_delete on public.oye_poll_votes
+  for delete to authenticated
+  using (user_id = auth.uid() and not public.oye_im_globally_banned());
+
+-- Avisos: solo los míos, y directo solo se marca leído o no leído
+-- (el trigger protege el resto de la fila). Marcar los propios se
+-- permite también con la cuenta baneada: es solo poner o quitar
+-- read_at en filas propias, sin publicar, interactuar ni cambiar
+-- contenido de nadie.
+drop policy if exists oye_notifications_select on public.oye_notifications;
+create policy oye_notifications_select on public.oye_notifications
+  for select to authenticated
+  using (user_id = auth.uid());
+
+drop policy if exists oye_notifications_update on public.oye_notifications;
+create policy oye_notifications_update on public.oye_notifications
+  for update to authenticated
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+-- Reportes: los míos, o todos si modero (delete_messages o
+-- manage_users; el super siempre). Reportar lo propio no se puede.
+drop policy if exists oye_post_reports_select on public.oye_post_reports;
+create policy oye_post_reports_select on public.oye_post_reports
+  for select to authenticated
+  using (reporter_id = auth.uid()
+         or public.oye_has_permission('delete_messages')
+         or public.oye_has_permission('manage_users'));
+
+drop policy if exists oye_post_reports_insert on public.oye_post_reports;
+create policy oye_post_reports_insert on public.oye_post_reports
+  for insert to authenticated
+  with check (reporter_id = auth.uid()
+              and not public.oye_im_globally_banned()
+              and public.oye_can_report_post(post_id));
+
+drop policy if exists oye_post_reports_update on public.oye_post_reports;
+create policy oye_post_reports_update on public.oye_post_reports
+  for update to authenticated
+  using (reporter_id = auth.uid() and not public.oye_im_globally_banned())
+  with check (reporter_id = auth.uid()
+              and not public.oye_im_globally_banned()
+              and public.oye_can_report_post(post_id));
+
+drop policy if exists oye_post_reports_delete on public.oye_post_reports;
+create policy oye_post_reports_delete on public.oye_post_reports
+  for delete to authenticated
+  using (reporter_id = auth.uid() and not public.oye_im_globally_banned());
+
+-- Solo usuarios con sesión llaman estas funciones. Las internas
+-- (bloqueos entre dos personas y crear avisos) no las llama nadie
+-- desde la app: solo los triggers y los RPC del servidor.
+revoke execute on function public.oye_pair_blocked(uuid, uuid) from public, anon, authenticated;
+revoke execute on function public.oye_notify(uuid, uuid, text, uuid) from public, anon, authenticated;
+revoke execute on function public.oye_valid_poll_options(text[]) from public, anon;
+revoke execute on function public.oye_blocked_with_me(uuid) from public, anon;
+revoke execute on function public.oye_can_see_post(uuid) from public, anon;
+revoke execute on function public.oye_can_interact_post(uuid) from public, anon;
+revoke execute on function public.oye_can_report_post(uuid) from public, anon;
+revoke execute on function public.oye_can_vote(uuid, integer) from public, anon;
+revoke execute on function public.oye_create_hashtag(text, text) from public, anon;
+revoke execute on function public.oye_pin_post(uuid, boolean) from public, anon;
+revoke execute on function public.oye_delete_post(uuid) from public, anon;
+revoke execute on function public.oye_count_post_views(uuid[]) from public, anon;
+revoke execute on function public.oye_poll_counts(uuid[]) from public, anon;
+revoke execute on function public.oye_prepare_post() from public, anon;
+revoke execute on function public.oye_protect_post() from public, anon;
+revoke execute on function public.oye_sync_post_links() from public, anon;
+revoke execute on function public.oye_notify_post_reaction() from public, anon;
+revoke execute on function public.oye_notify_follow() from public, anon;
+revoke execute on function public.oye_protect_notification() from public, anon;
+
+grant execute on function public.oye_valid_poll_options(text[]) to authenticated;
+grant execute on function public.oye_blocked_with_me(uuid) to authenticated;
+grant execute on function public.oye_can_see_post(uuid) to authenticated;
+grant execute on function public.oye_can_interact_post(uuid) to authenticated;
+grant execute on function public.oye_can_report_post(uuid) to authenticated;
+grant execute on function public.oye_can_vote(uuid, integer) to authenticated;
+grant execute on function public.oye_create_hashtag(text, text) to authenticated;
+grant execute on function public.oye_pin_post(uuid, boolean) to authenticated;
+grant execute on function public.oye_delete_post(uuid) to authenticated;
+grant execute on function public.oye_count_post_views(uuid[]) to authenticated;
+grant execute on function public.oye_poll_counts(uuid[]) to authenticated;
+grant execute on function public.oye_prepare_post() to authenticated;
+grant execute on function public.oye_protect_post() to authenticated;
+grant execute on function public.oye_sync_post_links() to authenticated;
+grant execute on function public.oye_notify_post_reaction() to authenticated;
+grant execute on function public.oye_notify_follow() to authenticated;
+grant execute on function public.oye_protect_notification() to authenticated;
+
+-- ---------------- Storage: imágenes de oyes y portadas ----------------
+-- Bucket público en  <id-del-usuario>/<archivo> , igual que los
+-- avatares: la imagen se ve por su dirección, pero cada quien sube,
+-- cambia y borra solo en su propia carpeta, y una cuenta baneada no
+-- toca nada. La app guarda image_path en el oye y la dirección
+-- pública de la portada en el perfil.
+
+insert into storage.buckets (id, name, public)
+values ('oye-social', 'oye-social', true)
+on conflict (id) do nothing;
+
+drop policy if exists oye_social_select on storage.objects;
+create policy oye_social_select on storage.objects
+  for select to public
+  using (bucket_id = 'oye-social');
+
+drop policy if exists oye_social_insert on storage.objects;
+create policy oye_social_insert on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id = 'oye-social'
+    and (storage.foldername(name))[1] = auth.uid()::text
+    and not public.oye_im_globally_banned()
+  );
+
+-- Con with check también, para que nadie mueva un archivo a la
+-- carpeta de otro renombrándolo.
+drop policy if exists oye_social_update on storage.objects;
+create policy oye_social_update on storage.objects
+  for update to authenticated
+  using (
+    bucket_id = 'oye-social'
+    and (storage.foldername(name))[1] = auth.uid()::text
+    and not public.oye_im_globally_banned()
+  )
+  with check (
+    bucket_id = 'oye-social'
+    and (storage.foldername(name))[1] = auth.uid()::text
+    and not public.oye_im_globally_banned()
+  );
+
+drop policy if exists oye_social_delete on storage.objects;
+create policy oye_social_delete on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id = 'oye-social'
+    and (storage.foldername(name))[1] = auth.uid()::text
+    and not public.oye_im_globally_banned()
+  );
+
+-- ---------------- Realtime ----------------
+-- Solo lo que la pantalla necesita en vivo. Guardados, votos y
+-- reportes se quedan fuera: son privados y se leen al abrir. El RLS
+-- de arriba sigue mandando en lo que recibe cada quien.
+
+do $$
+declare
+  t text;
+begin
+  foreach t in array array['oye_posts','oye_post_likes','oye_post_reposts',
+                           'oye_follows','oye_hashtags','oye_post_hashtags',
+                           'oye_notifications']
+  loop
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t
+    ) then
+      execute format('alter publication supabase_realtime add table public.%I', t);
+    end if;
+  end loop;
+end;
+$$;
+
 -- ---------------- Primer super admin (ejemplo, comentado) ----------------
 -- Nadie nace admin. Cuando la cuenta dueña ya exista en Supabase Auth,
 -- quita los guiones, pon su correo y corre solo esto una vez. No crea
