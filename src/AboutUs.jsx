@@ -6,6 +6,8 @@ const ZIP = 'https://github.com/hackerboypro29/oyechat/archive/refs/heads/main.z
 const EMAIL = 'hackerboypro29@gmail.com'
 
 const FEATURES = [
+  ['🌆', 'La Esquina', 'Publica tus oyes con fotos y encuestas, haz ecos, cita, guarda y sigue tus temas.'],
+  ['🎤', 'Mi Tarima', 'Tu perfil con portada, tus oyes y tus hashtags propios, creados por ti.'],
   ['💬', 'Chat en tiempo real', 'Mensajes al instante, “está escribiendo…”, en línea, reacciones y respuestas.'],
   ['👥', 'Grupos a tu manera', 'Públicos para que cualquiera se una, o privados solo por invitación.'],
   ['🎥', 'Llamadas y video', 'Audio y video 1 a 1 directo desde el chat, sin instalar nada.'],
@@ -48,7 +50,7 @@ export default function AboutUs({ onClose }) {
   async function share() {
     const data = {
       title: 'OyeChat',
-      text: 'Oye, entra a OyeChat: chats, grupos y llamadas. Y pásate por nuestro Discord nuevo 👑',
+      text: 'Oye, entra a OyeChat: publica en La Esquina, chatea, crea grupos y llama. Y pásate por nuestro Discord nuevo 👑',
       url: DISCORD,
     }
     if (navigator.share) {
@@ -71,8 +73,8 @@ export default function AboutUs({ onClose }) {
           <p className="about-eyebrow">Acerca de · About Us</p>
           <h1>OyeChat</h1>
           <p className="about-tagline">
-            Tu sitio para chatear con tu gente: mensajes en tiempo real, grupos,
-            llamadas de audio y video, fotos y notas de voz. En español, bonito y sin complicaciones.
+            Tu sitio con tu gente: publica tus oyes en La Esquina, luce en tu Tarima,
+            chatea en tiempo real, crea grupos y llama en audio y video. En español, bonito y sin complicaciones.
           </p>
           <p className="about-creator">Hecho con cariño por <b>Luis Enrique</b> · @hackerboypro29 👑</p>
           <div className="about-cta">
@@ -136,7 +138,7 @@ export default function AboutUs({ onClose }) {
           <ol className="about-steps">
             <li><b>1</b> Crea tu cuenta y tu perfil</li>
             <li><b>2</b> Busca a tu gente o únete a un grupo</li>
-            <li><b>3</b> Chatea, manda fotos y llama 📞</li>
+            <li><b>3</b> Publica tu primer oye, chatea y llama 📞</li>
           </ol>
         </section>
 
