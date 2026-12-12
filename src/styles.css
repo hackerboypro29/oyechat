@@ -620,12 +620,14 @@ small { color: var(--muted); }
   background: linear-gradient(135deg, var(--accent), var(--accent2));
   box-shadow: 0 10px 24px rgba(0,0,0,.30);
 }
+/* Ojo: la fila del bot NO puede llevar la clase .pupa sola — esa es la
+   ventana entera, con su altura, y cada mensaje salía en una tarjeta alta. */
 .pupa-row {
   display: flex; gap: 8px; align-items: flex-end; width: 100%; min-width: 0;
-  margin-bottom: 11px; animation: verify-rise .3s ease-out both;
+  height: auto; margin-bottom: 11px; animation: verify-rise .3s ease-out both;
 }
 .pupa-row:last-child { margin-bottom: 2px; }
-.pupa-row.me { justify-content: flex-end; }
+.pupa-row-me { justify-content: flex-end; }
 .pupa-mini {
   width: 30px; height: 30px; flex: none; border-radius: 10px; display: grid; place-items: center;
   font-size: 16px; background: linear-gradient(135deg, var(--accent), var(--accent2));
@@ -637,12 +639,12 @@ small { color: var(--muted); }
   background: var(--theirs); border: 1px solid var(--line); border-radius: 20px 20px 20px 6px;
 }
 .pupa-bubble a { overflow-wrap: anywhere; word-break: break-all; }
-.pupa-row.me .pupa-bubble {
+.pupa-row-me .pupa-bubble {
   color: #fff; border: 0; border-radius: 20px 20px 6px 20px;
   background: linear-gradient(135deg, var(--mine), #8a5cff);
 }
 .pupa-bubble a { color: var(--accent2); font-weight: 750; text-decoration: none; }
-.pupa-row.me .pupa-bubble a { color: #fff; text-decoration: underline; }
+.pupa-row-me .pupa-bubble a { color: #fff; text-decoration: underline; }
 .pupa-bubble a:hover { text-decoration: underline; }
 .pupa-typing { display: flex; gap: 5px; padding: 15px 17px; }
 .pupa-typing i {
@@ -653,12 +655,10 @@ small { color: var(--muted); }
 .pupa-typing i:nth-child(3) { animation-delay: .3s; }
 @keyframes pupa-bounce { 0%, 100% { transform: translateY(0); opacity: .45; } 50% { transform: translateY(-4px); opacity: 1; } }
 .pupa-chips {
-  display: flex; gap: 7px; overflow-x: auto; padding: 10px 14px 4px; flex: none;
-  scrollbar-width: none;
+  display: flex; flex-wrap: wrap; gap: 7px; overflow: visible; padding: 10px 14px 4px; flex: none;
 }
-.pupa-chips::-webkit-scrollbar { display: none; }
 .pupa-chips button {
-  flex: none; font-size: 12.5px; font-weight: 700; padding: 7px 12px; border-radius: 999px;
+  flex: 0 1 auto; max-width: 100%; font-size: 12.5px; font-weight: 700; padding: 7px 12px; border-radius: 999px;
   border: 1px solid var(--line); color: var(--text);
   background: linear-gradient(135deg, rgba(124,92,255,.20), rgba(31,200,169,.11));
 }

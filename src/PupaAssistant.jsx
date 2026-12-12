@@ -123,13 +123,13 @@ export default function PupaAssistant({ onClose }) {
         <div className="pupa-scroll-wrap">
         <div className="pupa-messages" aria-live="polite" ref={scrollRef} onScroll={onScroll}>
           {messages.map((m, i) => (
-            <div key={i} className={`pupa-row ${m.from}`}>
+            <div key={i} className={`pupa-row ${m.from === 'me' ? 'pupa-row-me' : 'pupa-row-bot'}`}>
               {m.from === 'pupa' && <span className="pupa-mini" aria-hidden="true">👮</span>}
               <div className="pupa-bubble"><RichText text={m.text} /></div>
             </div>
           ))}
           {typing && (
-            <div className="pupa-row pupa">
+            <div className="pupa-row pupa-row-bot">
               <span className="pupa-mini" aria-hidden="true">👮</span>
               <div className="pupa-bubble pupa-typing" aria-label="Pupa está escribiendo">
                 <i /><i /><i />
