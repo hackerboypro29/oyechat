@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { supabase } from './supabaseClient'
+import { TeachPupa } from './PupaAssistant'
+import { StatsPanel } from './StatsPanel'
 
 export const PERMISSIONS = [
   ['kick', 'Sacar de grupos', 'Puede sacar miembros de cualquier grupo.'],
@@ -93,6 +95,10 @@ export function AdminPanel({
           </small>
         </div>
       </div>
+
+      {can('manage_users') && <StatsPanel />}
+
+      {can('manage_users') && <TeachPupa user={user} fail={fail} />}
 
       <h3 className="section">Personas ({people.length})</h3>
       {people.map((p) => {

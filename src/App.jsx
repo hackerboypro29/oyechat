@@ -3,6 +3,7 @@ import { supabase, isConfigured, authCallback, clearAuthCallbackUrl } from './su
 import CallManager from './CallManager'
 import { AdminPanel, UserName } from './AdminTools'
 import AboutUs from './AboutUs'
+import PupaAssistant from './PupaAssistant'
 
 const EMOJIS = ['😀','😂','😍','🥰','😎','🤔','😴','🙌','👍','👏','🔥','❤️','💯','🎉','😢','😡','🙏','👀','💪','🌙','☀️','🍕','⚽','🎵']
 const REACTIONS = ['❤️','😂','😮','😢','👍','🔥']
@@ -78,6 +79,7 @@ export default function App() {
   const [showDetails, setShowDetails] = useState(false)
   const [showGroup, setShowGroup] = useState(false)
   const [showAbout, setShowAbout] = useState(false)
+  const [showPupa, setShowPupa] = useState(false)
   const [groupTitle, setGroupTitle] = useState('')
   const [groupSel, setGroupSel] = useState([])
   const [typing, setTyping] = useState({})
@@ -547,6 +549,7 @@ export default function App() {
         {myAdmin && <button className={`rail-crown ${view === 'admin' ? 'on' : ''}`} title="Panel admin" onClick={() => { setView('admin'); setMobileChat(false) }}>👑</button>}
         <button className={view === 'settings' ? 'on' : ''} title="Ajustes" onClick={() => { setView('settings'); setMobileChat(false) }}>⚙️</button>
         <button title="Acerca de OyeChat" aria-label="Acerca de OyeChat" onClick={() => setShowAbout(true)}>ℹ️</button>
+        <button className="rail-pupa" title="Pregúntale a Pupa" aria-label="Pregúntale a Pupa" onClick={() => setShowPupa(true)}>👮</button>
         <span className="rail-spacer" />
         <button title={theme === 'dark' ? 'Modo claro' : 'Modo oscuro'}
           onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? '☀️' : '🌙'}</button>
@@ -1036,6 +1039,7 @@ export default function App() {
       )}
 
       {showAbout && <AboutUs onClose={() => setShowAbout(false)} />}
+      {showPupa && <PupaAssistant onClose={() => setShowPupa(false)} />}
 
       <CallManager
         ref={callManagerRef}
@@ -1153,6 +1157,7 @@ function AuthScreen({ theme, setTheme }) {
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
   const [showAbout, setShowAbout] = useState(false)
+  const [showPupa, setShowPupa] = useState(false)
 
   async function submit(ev) {
     ev.preventDefault(); setBusy(true); setMsg('')
@@ -1209,8 +1214,12 @@ function AuthScreen({ theme, setTheme }) {
         <button type="button" className="about-entry" onClick={() => setShowAbout(true)}>
           ℹ️ Acerca de OyeChat <span>· Discord 🎮 · open source</span>
         </button>
+        <button type="button" className="about-entry pupa-entry" onClick={() => setShowPupa(true)}>
+          👮 Pregúntale a Pupa <span>· ayuda de OyeChat</span>
+        </button>
       </form>
       {showAbout && <AboutUs onClose={() => setShowAbout(false)} />}
+      {showPupa && <PupaAssistant onClose={() => setShowPupa(false)} />}
     </div>
   )
 }
