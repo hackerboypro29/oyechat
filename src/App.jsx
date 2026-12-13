@@ -5,6 +5,7 @@ import { AdminPanel, UserName } from './AdminTools'
 import AboutUs from './AboutUs'
 import PupaAssistant from './PupaAssistant'
 import Social from './Social'
+import Comunidad from './Comunidad'
 import { getLang, setLanguage } from './translator'
 
 const EMOJIS = ['😀','😂','😍','🥰','😎','🤔','😴','🙌','👍','👏','🔥','❤️','💯','🎉','😢','😡','🙏','👀','💪','🌙','☀️','🍕','⚽','🎵']
@@ -94,7 +95,7 @@ export default function App() {
   const [selectedId, setSelectedId] = useState(null)
   const [messages, setMessages] = useState([])
   const [reactions, setReactions] = useState([])
-  // tarima | esquina | avisos | chats | people | explore | archived | admin | settings
+  // tarima | esquina | avisos | chats | people | explore | archived | comunidad | admin | settings
   // Al entrar se abre La Esquina 🌆; los chats quedan a un toque en 💬
   const [view, setView] = useState('esquina')
   const [socialNav, setSocialNav] = useState({ kind: 'esquina', userId: null, nonce: 0 })
@@ -580,31 +581,32 @@ export default function App() {
         : ''
 
   return (
-    <div className={`shell ${mobileChat ? 'mobile-chat' : ''} ${showDetails ? 'with-details' : ''} ${isSocial ? 'social-shell' : ''}`}>
+    <div className={`shell ${mobileChat ? 'mobile-chat' : ''} ${showDetails ? 'with-details' : ''} ${isSocial ? 'social-shell' : ''} ${view === 'comunidad' ? 'comunidad-shell' : ''}`}>
       {error && <div className="toast">{error}</div>}
 
       <nav className="rail">
-        <div className="logo">O</div>
-        <button className={view === 'tarima' ? 'on' : ''} title="Mi Tarima 🎤 tu perfil" aria-label="Mi Tarima, tu perfil" onClick={() => goSocial('tarima')}>🎤</button>
-        <button className={view === 'esquina' ? 'on' : ''} title="La Esquina 🌆 los oyes de OyeChat" aria-label="La Esquina, los oyes de OyeChat" onClick={() => goSocial('esquina')}>🌆</button>
+        <div className="rail-brand"><div className="logo">O</div><b>OyeChat</b></div>
+        <button className={view === 'tarima' ? 'on' : ''} title="Mi Tarima 🎤 tu perfil" aria-label="Mi Tarima, tu perfil" onClick={() => goSocial('tarima')}><span className="rail-icon">🎤</span><span className="rail-label">Mi Tarima</span></button>
+        <button className={view === 'esquina' ? 'on' : ''} title="La Esquina 🌆 los oyes de OyeChat" aria-label="La Esquina, los oyes de OyeChat" onClick={() => goSocial('esquina')}><span className="rail-icon">🌆</span><span className="rail-label">La Esquina</span></button>
         <button className={`rail-avisos ${view === 'avisos' ? 'on' : ''}`}
           title={socialUnread ? `Avisos 🔔 ${socialUnread} sin leer` : 'Avisos 🔔'}
           aria-label={socialUnread ? `Avisos, ${socialUnread} sin leer` : 'Avisos'}
           onClick={() => goSocial('avisos')}>
-          🔔{socialUnread > 0 && <i className="rail-badge">{socialUnread > 99 ? '99+' : socialUnread}</i>}
+          <span className="rail-icon">🔔{socialUnread > 0 && <i className="rail-badge">{socialUnread > 99 ? '99+' : socialUnread}</i>}</span><span className="rail-label">Avisos</span>
         </button>
         <span className="rail-divider" />
-        <button className={view === 'chats' ? 'on' : ''} title="Chats" onClick={() => { setView('chats'); setMobileChat(false) }}>💬</button>
-        <button className={view === 'people' ? 'on' : ''} title="Personas" onClick={() => { setView('people'); setMobileChat(false) }}>👥</button>
-        <button className={view === 'explore' ? 'on' : ''} title="Grupos públicos" onClick={() => { setView('explore'); setMobileChat(false) }}>🌐</button>
-        <button className={view === 'archived' ? 'on' : ''} title="Archivados" onClick={() => { setView('archived'); setMobileChat(false) }}>🗄️</button>
-        {myAdmin && <button className={`rail-crown ${view === 'admin' ? 'on' : ''}`} title="Panel admin" onClick={() => { setView('admin'); setMobileChat(false) }}>👑</button>}
-        <button className={view === 'settings' ? 'on' : ''} title="Ajustes" onClick={() => { setView('settings'); setMobileChat(false) }}>⚙️</button>
-        <button title="Acerca de OyeChat" aria-label="Acerca de OyeChat" onClick={() => setShowAbout(true)}>ℹ️</button>
-        <button className="rail-pupa" title="Pregúntale a Pupa" aria-label="Pregúntale a Pupa" onClick={() => setShowPupa(true)}>👮</button>
+        <button className={view === 'chats' ? 'on' : ''} title="Chats" onClick={() => { setView('chats'); setMobileChat(false) }}><span className="rail-icon">💬</span><span className="rail-label">Chats</span></button>
+        <button className={view === 'people' ? 'on' : ''} title="Personas" onClick={() => { setView('people'); setMobileChat(false) }}><span className="rail-icon">👥</span><span className="rail-label">Personas</span></button>
+        <button className={view === 'explore' ? 'on' : ''} title="Grupos públicos" onClick={() => { setView('explore'); setMobileChat(false) }}><span className="rail-icon">🌐</span><span className="rail-label">Grupos públicos</span></button>
+        <button className={view === 'archived' ? 'on' : ''} title="Archivados" onClick={() => { setView('archived'); setMobileChat(false) }}><span className="rail-icon">🗄️</span><span className="rail-label">Archivados</span></button>
+        <button className={view === 'comunidad' ? 'on' : ''} title="Comunidad, seguridad y código abierto" onClick={() => { setView('comunidad'); setMobileChat(false); setShowDetails(false) }}><span className="rail-icon">🛡️</span><span className="rail-label">Comunidad</span></button>
+        {myAdmin && <button className={`rail-crown ${view === 'admin' ? 'on' : ''}`} title="Panel admin" onClick={() => { setView('admin'); setMobileChat(false) }}><span className="rail-icon">👑</span><span className="rail-label">Panel admin</span></button>}
+        <button className={view === 'settings' ? 'on' : ''} title="Ajustes" onClick={() => { setView('settings'); setMobileChat(false) }}><span className="rail-icon">⚙️</span><span className="rail-label">Ajustes</span></button>
+        <button title="Acerca de OyeChat" aria-label="Acerca de OyeChat" onClick={() => setShowAbout(true)}><span className="rail-icon">ℹ️</span><span className="rail-label">Acerca de</span></button>
+        <button className="rail-pupa" title="Pregúntale a Pupa" aria-label="Pregúntale a Pupa" onClick={() => setShowPupa(true)}><span className="rail-icon">👮</span><span className="rail-label">Pupa</span></button>
         <span className="rail-spacer" />
         <button title={theme === 'dark' ? 'Modo claro' : 'Modo oscuro'}
-          onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? '☀️' : '🌙'}</button>
+          onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}><span className="rail-icon">{theme === 'dark' ? '☀️' : '🌙'}</span><span className="rail-label">{theme === 'dark' ? 'Modo claro' : 'Modo oscuro'}</span></button>
         <LangToggle rail lang={lang} onToggle={toggleLang} />
       </nav>
 
@@ -627,6 +629,22 @@ export default function App() {
           loadAll()
         }}
       />
+
+      {view === 'comunidad' && (
+        <Comunidad
+          groups={conversations.filter((c) => c.type === 'group')
+            .map((c) => ({ ...c, myRole: myMember(c.id)?.role }))}
+          myAdmin={myAdmin}
+          onOpenGroupSecurity={(id) => { setView('chats'); openConversation(id); setShowDetails(true) }}
+          onExplore={() => { setView('explore'); setMobileChat(false) }}
+          onNewGroup={() => setShowGroup(true)}
+          onSettings={() => { setView('settings'); setMobileChat(false) }}
+          onAdmin={() => { setView('admin'); setMobileChat(false) }}
+          onPupa={() => setShowPupa(true)}
+          onAbout={() => setShowAbout(true)}
+          onChats={() => { setView('chats'); setMobileChat(false) }}
+        />
+      )}
 
       <aside className="pane-list">
         <header className="list-head">
